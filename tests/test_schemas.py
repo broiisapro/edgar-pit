@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import doubles
@@ -13,12 +14,22 @@ from pandera.errors import SchemaError
 from edgarpit.schemas import (
     COLUMNS,
     DUCKDB_TYPES,
+    GUIDANCE_BASES,
+    GUIDANCE_COLUMNS,
+    GUIDANCE_CURRENCIES,
+    GUIDANCE_DUCKDB_TYPES,
+    GUIDANCE_METRICS,
+    GUIDANCE_PERIOD_TYPES,
+    GUIDANCE_QUALIFIERS,
+    GUIDANCE_SOURCES,
+    GUIDANCE_UNITS,
     SCHEMAS,
     Events8kSchema,
     FactsRawSchema,
     FilingsSchema,
     FilingsTextSchema,
     FxDailySchema,
+    GuidanceSchema,
     duckdb_ddl,
 )
 
@@ -401,3 +412,182 @@ def test_fundamentals_pit_usd_double_waits_for_a_late_rate() -> None:
     record = doubles.fundamentals_pit_usd_frame([row]).row(0, named=True)
     assert record["asof_ts"] == late_rate
     assert record["asof_ts"] > record["acceptance_ts"]
+
+
+# --- raw.guidance (decision A-45) -------------------------------------------
+
+
+def test_guidance_schema_is_validated_but_not_yet_in_the_staging_contract() -> None:
+    frame = doubles.guidance_frame()
+    GuidanceSchema.validate(frame)
+    GuidanceSchema.validate(frame.head(0))
+    assert "guidance" not in SCHEMAS
+    assert "guidance" not in COLUMNS
+    assert "guidance" not in DUCKDB_TYPES
+    assert list(GuidanceSchema.to_schema().columns) == GUIDANCE_COLUMNS
+    assert list(GUIDANCE_DUCKDB_TYPES) == GUIDANCE_COLUMNS
+    with pytest.raises(ValueError):
+        duckdb_ddl("guidance")
+
+
+def test_guidance_column_order_is_enforced() -> None:
+    reordered = doubles.guidance_frame().select("accession", *GUIDANCE_COLUMNS[2:], "cik")
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(reordered)
+
+
+def test_guidance_rejects_extra_and_missing_columns() -> None:
+    frame = doubles.guidance_frame()
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(frame.with_columns(pl.lit(1).alias("extra")))
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(frame.drop("currency"))
+
+
+def test_guidance_accepts_every_declared_enum_value() -> None:
+    row = doubles.default_guidance()[0]
+    for metric in GUIDANCE_METRICS:
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, metric=metric)]))
+    for basis in GUIDANCE_BASES:
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, basis=basis)]))
+    for period_type in GUIDANCE_PERIOD_TYPES:
+        quarter = None if period_type == "FY" else 1
+        GuidanceSchema.validate(
+            doubles.guidance_frame([replace(row, period_type=period_type, fiscal_quarter=quarter)])
+        )
+    for qualifier in GUIDANCE_QUALIFIERS:
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, qualifier=qualifier)]))
+    for source in GUIDANCE_SOURCES:
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, source=source)]))
+    for unit in GUIDANCE_UNITS:
+        currency = None if unit == "percent" else ("CAD" if unit.startswith("CAD") else "USD")
+        GuidanceSchema.validate(
+            doubles.guidance_frame([replace(row, unit=unit, currency=currency)])
+        )
+    for currency in GUIDANCE_CURRENCIES:
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, currency=currency)]))
+
+
+@pytest.mark.parametrize(
+    ("column", "bad"),
+    [
+        ("source", "human"),
+        ("metric", "eps"),
+        ("basis", "ifrs"),
+        ("period_type", "H1"),
+        ("qualifier", "roughly"),
+        ("unit", "EUR"),
+        ("currency", "EUR"),
+    ],
+)
+def test_guidance_rejects_unknown_enum_values(column: str, bad: str) -> None:
+    frame = doubles.guidance_frame().with_columns(pl.lit(bad).alias(column))
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(frame)
+
+
+@pytest.mark.parametrize("bad_quarter", [0, 5, -1])
+def test_guidance_rejects_a_quarter_outside_one_to_four(bad_quarter: int) -> None:
+    row = replace(doubles.default_guidance()[0], fiscal_quarter=bad_quarter)
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(doubles.guidance_frame([row]))
+
+
+def test_guidance_fiscal_quarter_is_null_exactly_for_full_years() -> None:
+    quarter_row, _, fy_row = doubles.default_guidance()
+    assert quarter_row.fiscal_quarter == 1 and quarter_row.period_type == "Q"
+    assert fy_row.fiscal_quarter is None and fy_row.period_type == "FY"
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(quarter_row, fiscal_quarter=None)]))
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(fy_row, fiscal_quarter=1)]))
+    GuidanceSchema.validate(doubles.guidance_frame([replace(quarter_row, fiscal_quarter=4)]))
+
+
+def test_guidance_low_must_not_exceed_high_when_both_are_present() -> None:
+    row = doubles.default_guidance()[0]
+    with pytest.raises(SchemaError, match="low_le_high"):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, low=111.0, high=110.0)]))
+    # A point estimate has low == high, and an open end leaves one bound null.
+    GuidanceSchema.validate(doubles.guidance_frame([replace(row, low=110.0, high=110.0)]))
+    GuidanceSchema.validate(doubles.guidance_frame([replace(row, low=105.0, high=None)]))
+    GuidanceSchema.validate(doubles.guidance_frame([replace(row, low=None, high=110.0)]))
+
+
+def test_guidance_currency_is_null_exactly_for_percent_units() -> None:
+    dollar_row, percent_row, _ = doubles.default_guidance()
+    assert dollar_row.unit == "USD" and dollar_row.currency == "USD"
+    assert percent_row.unit == "percent" and percent_row.currency is None
+    with pytest.raises(SchemaError, match="currency_matches_unit"):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(percent_row, currency="USD")]))
+    with pytest.raises(SchemaError, match="currency_matches_unit"):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(dollar_row, currency=None)]))
+    GuidanceSchema.validate(
+        doubles.guidance_frame([replace(dollar_row, unit="percent", currency=None)])
+    )
+
+
+def test_guidance_evidence_length_is_one_to_five_hundred_characters() -> None:
+    row = doubles.default_guidance()[0]
+    GuidanceSchema.validate(doubles.guidance_frame([replace(row, evidence="x")]))
+    GuidanceSchema.validate(doubles.guidance_frame([replace(row, evidence="x" * 500)]))
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, evidence="")]))
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(doubles.guidance_frame([replace(row, evidence="x" * 501)]))
+
+
+def test_guidance_rejects_a_duplicate_key() -> None:
+    original = doubles.default_guidance()[0]
+    # Only the key columns agree: CIK, time and evidence differ, so a unique
+    # constraint on any other column would not catch this row.
+    duplicate = replace(
+        original,
+        cik="0000000001",
+        acceptance_ts=datetime(2025, 10, 31, 20, 5, tzinfo=UTC),
+        evidence="A different sentence with the same key columns.",
+    )
+    frame = pl.concat([doubles.guidance_frame([original]), doubles.guidance_frame([duplicate])])
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(frame)
+
+
+def test_guidance_rejects_a_naive_acceptance_timestamp() -> None:
+    frame = doubles.guidance_frame()
+    naive = frame.with_columns(
+        pl.Series(
+            "acceptance_ts",
+            [datetime(2025, 10, 30, 20, 5)] * frame.height,
+            dtype=pl.Datetime("us"),
+        )
+    )
+    with pytest.raises(SchemaError):
+        GuidanceSchema.validate(naive)
+
+
+def test_main_guidance_pit_double_joins_the_ticker() -> None:
+    frame = doubles.main_guidance_pit_frame()
+    assert frame.columns == doubles.MAIN_GUIDANCE_PIT_COLUMNS
+    assert set(frame["ticker"].to_list()) == {"AAPL", "RY"}
+    unknown = replace(doubles.default_guidance()[0], cik="0000000001")
+    assert doubles.main_guidance_pit_frame([unknown]).row(0, named=True)["ticker"] is None
+
+
+def test_build_phase3_db_creates_both_guidance_tables() -> None:
+    con = doubles.build_phase3_db()
+    try:
+        raw_columns = [row[0] for row in con.execute("DESCRIBE raw.guidance").fetchall()]
+        assert raw_columns == GUIDANCE_COLUMNS
+        types = {row[0]: row[1] for row in con.execute("DESCRIBE raw.guidance").fetchall()}
+        assert types["low"] == "DOUBLE"
+        assert types["fiscal_quarter"] == "INTEGER"
+        assert types["acceptance_ts"] == "TIMESTAMP WITH TIME ZONE"
+        main_columns = [row[0] for row in con.execute("DESCRIBE main.guidance_pit").fetchall()]
+        assert main_columns == doubles.MAIN_GUIDANCE_PIT_COLUMNS
+        assert con.execute("SELECT count(*) FROM raw.guidance").fetchone() == (3,)
+        rows = con.execute(
+            "SELECT ticker, metric FROM main.guidance_pit ORDER BY accession, item_no"
+        ).fetchall()
+        assert rows == [("AAPL", "revenue"), ("AAPL", "gross_margin"), ("RY", "eps_adjusted")]
+    finally:
+        con.close()
