@@ -190,6 +190,22 @@ def company_tickers_url() -> str:
     return f"{ARCHIVES_HOST}/files/company_tickers.json"
 
 
+def llm_url(base_url: str) -> str:
+    """URL of a Chat Completions endpoint for an LLM provider base URL.
+
+    ``base_url`` is the provider's ``LLM_BASE_URL`` setting (for example
+    ``https://llm.example/v1``); trailing slashes are removed and
+    ``/chat/completions`` is appended. Raises :class:`ValueError` when the value
+    is empty or not an ``http``/``https`` URL with a host; the message never
+    includes the value itself.
+    """
+    base = base_url.strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("LLM_BASE_URL must be an http or https URL with a host")
+    return f"{base}/chat/completions"
+
+
 def filing_index_url(cik: str, accession: str) -> str:
     """URL of the ``-index-headers.html`` document that lists a filing's files.
 
