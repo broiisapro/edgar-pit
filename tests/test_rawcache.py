@@ -430,3 +430,34 @@ def test_phase2_documents_read_uncompressed_fixture_files(tmp_path: Path) -> Non
     directory.mkdir(parents=True)
     (directory / "20260101T000000000000Z.htm").write_bytes(b"<html>fixture</html>")
     assert cache.latest("documents", RY, key) == b"<html>fixture</html>"
+
+
+# --- Phase 3 llm endpoint (decision A-46) -----------------------------------
+
+
+def test_llm_endpoint_layout_manifest_keys_and_verify(tmp_path: Path) -> None:
+    cache = RawCache(tmp_path)
+    key = f"{RY_ACCESSION}__abcdef123456"
+    body = (
+        b'{"completion_tokens": 7, "content": "{\\"items\\": []}", '
+        b'"finish_reason": "stop", "prompt_tokens": 10}'
+    )
+    url = "https://llm.example/v1/chat/completions"
+    path = cache.write("llm", RY, key, body, url=url, http_status=200)
+    assert path.parent == tmp_path / "raw" / "llm" / RY / key
+    assert path.name.endswith(".json.zst")
+    assert STAMP_RE.fullmatch(path.name.removesuffix(".json.zst"))
+    assert cache.latest("llm", RY, key) == body
+    assert cache.latest("llm", "0000320193", key) is None
+    assert cache.keys("llm", RY) == [key]
+    row = cache.manifest_rows()[0]
+    assert row["endpoint"] == "llm"
+    assert row["cik"] == RY
+    assert row["url"] == url
+    assert row["http_status"] == 200
+    assert row["sha256"] == hashlib.sha256(body).hexdigest()
+    assert row["bytes"] == len(body)
+    report = cache.verify()
+    assert report.ok
+    assert report.checked == 1
+    assert report.inventory == {RY: {"llm": 1}}
