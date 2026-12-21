@@ -8,15 +8,30 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.main import get_command
+from typer.testing import CliRunner
 
 from edgarpit import concepts, fetch, load, query, ratios, rawcache, sec_client
+from edgarpit.cli import app
 from edgarpit.config import Settings
 from edgarpit.fx import valet
+from edgarpit.guidance import (
+    cli_eval,
+    cli_query,
+    evaluate,
+    llm_extract,
+    normalize,
+    regex_extract,
+)
+from edgarpit.guidance import label as guidance_label
+from edgarpit.guidance import run as guidance_run
 from edgarpit.ingest import companyfacts, headers, submissions
+from edgarpit.llm import provider
 from edgarpit.text import clean, discover, ingest, segment
 
 EXPECTED_SIGNATURES = {
@@ -80,6 +95,71 @@ EXPECTED_SIGNATURES = {
         "(raw: 'RawCache', cik: 'str', accessions: 'Sequence[str]', "
         "filings: 'pl.DataFrame') -> 'pl.DataFrame'"
     ),
+    # Phase 3 (decisions A-45 to A-50).
+    provider.request_key: (
+        "(messages: 'Sequence[Message]', *, accession: 'str', extractor_version: 'str', "
+        "temperature: 'float' = 0.0) -> 'str'"
+    ),
+    provider.LLMProvider.__init__: (
+        "(self, settings: 'Settings', *, cache: 'RawCache', mode: 'ProviderMode' = 'recorded', "
+        "limiter: 'Any' = None, transport: 'httpx.BaseTransport | None' = None) -> 'None'"
+    ),
+    provider.LLMProvider.complete: (
+        "(self, messages: 'Sequence[Message]', *, cik: 'str', accession: 'str', "
+        "extractor_version: 'str', temperature: 'float' = 0.0, max_tokens: 'int' = 1200) "
+        "-> 'LLMResponse'"
+    ),
+    provider.LLMProvider.request_key: (
+        "(messages: 'Sequence[Message]', *, accession: 'str', extractor_version: 'str', "
+        "temperature: 'float' = 0.0) -> 'str'"
+    ),
+    normalize.normalize_amount: (
+        "(value: 'str', scale: 'str | None', unit_hint: 'str') -> 'tuple[float, str, str | None]'"
+    ),
+    normalize.parse_period: (
+        "(text: 'str', *, fiscal_year_end_month: 'int', document_date: 'date') "
+        "-> 'PeriodRef | None'"
+    ),
+    normalize.normalize_metric: "(label: 'str') -> 'tuple[str, str]'",
+    llm_extract.build_messages: "(text: 'str') -> 'list[Message]'",
+    llm_extract.parse_response: (
+        "(content: 'str', text: 'str', ctx: 'DocContext') -> 'tuple[pl.DataFrame, ExtractStats]'"
+    ),
+    llm_extract.extract_llm: (
+        "(text: 'str', ctx: 'DocContext', provider: 'LLMProvider') "
+        "-> 'tuple[pl.DataFrame, ExtractStats]'"
+    ),
+    regex_extract.extract_regex: "(text: 'str', ctx: 'DocContext') -> 'pl.DataFrame'",
+    evaluate.load_gold: "(path: 'Path') -> 'list[GoldDoc]'",
+    evaluate.match_items: (
+        "(pred: 'Sequence[GoldItem]', gold: 'Sequence[GoldItem]') "
+        "-> 'list[tuple[GoldItem | None, GoldItem | None]]'"
+    ),
+    evaluate.score: (
+        "(pred_by_doc: 'Mapping[tuple[str, str], Sequence[GoldItem]]', "
+        "gold_docs: 'Sequence[GoldDoc]', *, seed: 'int' = 0, resamples: 'int' = 1000) "
+        "-> 'EvalReport'"
+    ),
+    evaluate.EvalReport.to_json: "(self) -> 'str'",
+    evaluate.EvalReport.to_markdown: "(self) -> 'str'",
+    guidance_label.run_labeller: ("(sample: 'Path', gold: 'Path', *, docs_dir: 'Path') -> 'None'"),
+    guidance_label.check_gold: "(gold: 'Path') -> 'None'",
+    guidance_run.extract_guidance: (
+        "(db: 'Path', data_dir: 'Path', *, source: \"Literal['llm', 'regex']\", "
+        "mode: 'ProviderMode' = 'recorded', since: 'date | None' = None, "
+        "limit: 'int | None' = None, accessions: 'Sequence[str] | None' = None) "
+        "-> 'ExtractRunReport'"
+    ),
+    cli_query.run_guidance_query: (
+        "(db: 'Path', *, cik: 'str | None', ticker: 'str | None', asof_ts: 'str', "
+        "metric: 'str | None' = None, source: \"Literal['llm', 'regex']\" = 'llm', "
+        "json_output: 'bool' = False) -> 'None'"
+    ),
+    cli_eval.run_eval: (
+        "(gold: 'Path', docs: 'Path', *, source: \"Literal['llm', 'regex', 'both']\", "
+        "split: \"Literal['dev', 'test']\" = 'dev', final: 'bool' = False, "
+        "recorded: 'Path | None' = None, out: 'Path | None' = None) -> 'None'"
+    ),
 }
 
 EXPECTED_DATACLASS_FIELDS = {
@@ -117,6 +197,51 @@ EXPECTED_DATACLASS_FIELDS = {
     ),
     discover.DocumentRef: ("accession", "filename", "doc_type"),
     segment.Section: ("section", "order", "text"),
+    provider.Message: ("role", "content"),
+    provider.LLMResponse: ("content", "finish_reason", "prompt_tokens", "completion_tokens"),
+    normalize.PeriodRef: ("period_type", "fiscal_year", "fiscal_quarter"),
+    llm_extract.DocContext: (
+        "cik",
+        "accession",
+        "document",
+        "acceptance_ts",
+        "ts_imputed",
+        "fiscal_year_end_month",
+        "document_date",
+    ),
+    llm_extract.ExtractStats: ("items", "dropped_no_evidence", "dropped_invalid"),
+    evaluate.GoldItem: (
+        "metric",
+        "metric_text",
+        "basis",
+        "period_type",
+        "fiscal_year",
+        "fiscal_quarter",
+        "low",
+        "high",
+        "qualifier",
+        "unit",
+        "currency",
+        "evidence",
+    ),
+    evaluate.GoldDoc: (
+        "accession",
+        "document",
+        "cik",
+        "ticker",
+        "split",
+        "has_guidance",
+        "items",
+        "notes",
+    ),
+    guidance_run.ExtractRunReport: (
+        "documents",
+        "requests",
+        "cached",
+        "items",
+        "dropped",
+        "failures",
+    ),
 }
 
 
@@ -166,3 +291,237 @@ def test_currency_is_part_of_the_usd_read_surface() -> None:
         query.asof("AAPL", "revenue", "2024-01-01T00:00:00Z", currency=unsupported)
     with pytest.raises(ValueError, match="currency"):
         query.history("AAPL", "revenue", currency=unsupported)
+
+
+# --- Phase 3 interfaces and CLI surface (decisions A-45 to A-50) -------------
+
+
+def test_phase3_constants_and_exception_hierarchy() -> None:
+    assert llm_extract.PROMPT_VERSION == "prompt-v1"
+    assert regex_extract.REGEX_VERSION == "regex-v1"
+    assert provider.LLMProvider.request_key is provider.request_key
+    assert issubclass(provider.MissingRecordingError, provider.LLMProviderError)
+    assert provider.LLMProviderError.__bases__ == (Exception,)
+
+
+PHASE3_COMMANDS = {
+    "label": ("--sample", "--gold", "--docs", "--check"),
+    "extract-guidance": ("--db", "--data", "--source", "--mode", "--since", "--limit"),
+    "eval-guidance": (
+        "--gold",
+        "--docs",
+        "--source",
+        "--split",
+        "--final",
+        "--recorded",
+        "--out",
+    ),
+    "guidance": ("--db", "--cik", "--ticker", "--asof", "--metric", "--source", "--json"),
+}
+
+
+def test_phase3_commands_and_flags_are_registered() -> None:
+    result = CliRunner().invoke(app, ["--help"])
+    assert result.exit_code == 0
+    commands = get_command(app).commands
+    for command, flags in PHASE3_COMMANDS.items():
+        assert command in result.stdout
+        assert command in commands
+        options = {
+            option for param in commands[command].params for option in getattr(param, "opts", ())
+        }
+        assert set(flags) <= options, command
+        help_result = CliRunner().invoke(app, [command, "--help"])
+        assert help_result.exit_code == 0, help_result.output
+
+
+def test_label_command_delegates_to_the_labeller(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Path, Path, Path]] = []
+
+    def fake_run_labeller(sample: Path, gold: Path, *, docs_dir: Path) -> None:
+        calls.append((sample, gold, docs_dir))
+
+    monkeypatch.setattr(guidance_label, "run_labeller", fake_run_labeller)
+    result = CliRunner().invoke(
+        app, ["label", "--sample", "sample.csv", "--gold", "gold.jsonl", "--docs", "docs"]
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [(Path("sample.csv"), Path("gold.jsonl"), Path("docs"))]
+
+
+def test_label_command_check_delegates_and_needs_sample_without_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[Path] = []
+    monkeypatch.setattr(guidance_label, "check_gold", checked.append)
+    result = CliRunner().invoke(app, ["label", "--check", "--gold", "gold.jsonl"])
+    assert result.exit_code == 0, result.output
+    assert checked == [Path("gold.jsonl")]
+    missing = CliRunner().invoke(app, ["label", "--gold", "gold.jsonl"])
+    assert missing.exit_code == 2
+
+
+def test_extract_guidance_command_passes_parsed_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: dict[str, Any] = {}
+
+    def fake_extract(
+        db: Path,
+        data_dir: Path,
+        *,
+        source: str,
+        mode: str,
+        since: date | None,
+        limit: int | None,
+    ) -> guidance_run.ExtractRunReport:
+        received.update(
+            db=db, data_dir=data_dir, source=source, mode=mode, since=since, limit=limit
+        )
+        return guidance_run.ExtractRunReport(
+            documents=2, requests=1, cached=1, items=3, dropped=4, failures=0
+        )
+
+    monkeypatch.setattr(guidance_run, "extract_guidance", fake_extract)
+    result = CliRunner().invoke(
+        app,
+        [
+            "extract-guidance",
+            "--db",
+            "db.duckdb",
+            "--data",
+            "data",
+            "--source",
+            "llm",
+            "--mode",
+            "record",
+            "--since",
+            "2024-01-02",
+            "--limit",
+            "5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert received == {
+        "db": Path("db.duckdb"),
+        "data_dir": Path("data"),
+        "source": "llm",
+        "mode": "record",
+        "since": date(2024, 1, 2),
+        "limit": 5,
+    }
+    assert "documents: 2" in result.stdout
+    assert "failures: 0" in result.stdout
+
+
+def test_eval_guidance_command_passes_final_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    received: dict[str, Any] = {}
+
+    def fake_run_eval(
+        gold: Path,
+        docs: Path,
+        *,
+        source: str,
+        split: str,
+        final: bool,
+        recorded: Path | None,
+        out: Path | None,
+    ) -> None:
+        received.update(
+            gold=gold,
+            docs=docs,
+            source=source,
+            split=split,
+            final=final,
+            recorded=recorded,
+            out=out,
+        )
+
+    monkeypatch.setattr(cli_eval, "run_eval", fake_run_eval)
+    result = CliRunner().invoke(
+        app,
+        [
+            "eval-guidance",
+            "--gold",
+            "gold.jsonl",
+            "--docs",
+            "docs",
+            "--source",
+            "both",
+            "--split",
+            "test",
+            "--final",
+            "--recorded",
+            "recorded",
+            "--out",
+            "reports",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert received == {
+        "gold": Path("gold.jsonl"),
+        "docs": Path("docs"),
+        "source": "both",
+        "split": "test",
+        "final": True,
+        "recorded": Path("recorded"),
+        "out": Path("reports"),
+    }
+
+
+def test_guidance_command_delegates_and_needs_one_identifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: dict[str, Any] = {}
+
+    def fake_query(
+        db: Path,
+        *,
+        cik: str | None,
+        ticker: str | None,
+        asof_ts: str,
+        metric: str | None,
+        source: str,
+        json_output: bool,
+    ) -> None:
+        received.update(
+            db=db,
+            cik=cik,
+            ticker=ticker,
+            asof_ts=asof_ts,
+            metric=metric,
+            source=source,
+            json_output=json_output,
+        )
+
+    monkeypatch.setattr(cli_query, "run_guidance_query", fake_query)
+    result = CliRunner().invoke(
+        app,
+        [
+            "guidance",
+            "--db",
+            "db.duckdb",
+            "--ticker",
+            "RY",
+            "--asof",
+            "2024-01-15T00:00:00Z",
+            "--metric",
+            "revenue",
+            "--source",
+            "regex",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert received == {
+        "db": Path("db.duckdb"),
+        "cik": None,
+        "ticker": "RY",
+        "asof_ts": "2024-01-15T00:00:00Z",
+        "metric": "revenue",
+        "source": "regex",
+        "json_output": True,
+    }
+    base = ["guidance", "--db", "db.duckdb", "--asof", "2024-01-15T00:00:00Z"]
+    assert CliRunner().invoke(app, base).exit_code == 2
+    assert CliRunner().invoke(app, [*base, "--cik", "0001000275", "--ticker", "RY"]).exit_code == 2

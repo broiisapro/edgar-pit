@@ -13,10 +13,21 @@ Commands::
     edgarpit qa --db PATH
     edgarpit export --db PATH --out DIR
 
+Phase 3 commands::
+
+    edgarpit label --gold PATH [--sample PATH] [--docs DIR] [--check]
+    edgarpit extract-guidance --db PATH --data DIR --source llm|regex
+        [--mode recorded|record|live] [--since DATE] [--limit N]
+    edgarpit eval-guidance --gold PATH --docs DIR --source llm|regex|both
+        [--split dev|test] [--final] [--recorded DIR] [--out DIR]
+    edgarpit guidance --db PATH (--cik CIK | --ticker T) --asof TS
+        [--metric M] [--source llm|regex] [--json]
+
 Exit codes: ``0`` success, ``1`` a data or fetch failure (missing value,
 unresolved issuer, HTTP errors after retries, build failure), ``2`` a usage
 error (bad flags, malformed timestamps, missing or malformed
-``SEC_USER_AGENT``). Every failure prints a one-line cause to stderr.
+``SEC_USER_AGENT``, a Phase 3 command not implemented yet). Every failure
+prints a one-line cause to stderr.
 """
 
 from __future__ import annotations
@@ -34,6 +45,10 @@ from edgarpit.config import ConfigError, Settings
 from edgarpit.export import export_release
 from edgarpit.fetch import FetchReport, fetch_universe, fetch_universe_rechecking_absent
 from edgarpit.fx.valet import FxFetchReport, fetch_fx
+from edgarpit.guidance import cli_eval, cli_query
+from edgarpit.guidance import label as guidance_label
+from edgarpit.guidance import run as guidance_run
+from edgarpit.guidance.run import ExtractRunReport
 from edgarpit.load import BUILD_INFO_NAME, BUILD_INFO_TABLES, build_from_raw
 from edgarpit.qa import QaReport, format_phase2, run_qa
 from edgarpit.query import AsOfResult
@@ -721,6 +736,207 @@ def export(
     for entry in manifest.files:
         typer.echo(f"{entry.file}: {entry.rows} rows, sha256 {entry.sha256}")
     typer.echo(f"manifest: {Path(out) / 'manifest.json'}")
+
+
+DEFAULT_GUIDANCE_DOCS = Path("tests/fixtures/guidance/docs")
+
+
+def _fail_phase3(error: Exception) -> NoReturn:
+    """Turn a Phase 3 command failure into the documented one-line exit.
+
+    ``NotImplementedError`` and ``ValueError`` are usage errors (exit 2);
+    ``LookupError``/``OSError`` and any other failure are data failures (exit
+    1). The message is the error text, never a traceback.
+    """
+    if isinstance(error, NotImplementedError):
+        _fail(str(error), code=2)
+    if isinstance(error, ValueError):
+        _fail(str(error), code=2)
+    if isinstance(error, OSError):
+        _fail(f"{type(error).__name__}: {error}")
+    _fail(str(error))
+
+
+@app.command("label")
+def label(
+    gold: Annotated[Path, typer.Option("--gold", help="gold JSONL file to write or validate")],
+    sample: Annotated[
+        Path | None, typer.Option("--sample", help="sample CSV of documents to label")
+    ] = None,
+    docs: Annotated[
+        Path, typer.Option("--docs", help="directory of cleaned document text files")
+    ] = DEFAULT_GUIDANCE_DOCS,
+    check: Annotated[
+        bool, typer.Option("--check", help="validate --gold and print counts instead of labelling")
+    ] = False,
+) -> None:
+    """Label press releases into the gold JSONL file, or validate one with ``--check``.
+
+    Without ``--check``, ``--sample`` and ``--gold`` are required: the labeller
+    walks the unlabelled documents in sample order and appends each confirmed
+    document to ``--gold`` atomically, reading cleaned texts from ``--docs``
+    (default ``tests/fixtures/guidance/docs``). With ``--check`` the existing
+    ``--gold`` file is validated and counted; problems exit 1. A Phase 3 module
+    not implemented yet exits 2 with its message.
+    """
+    if check:
+        try:
+            guidance_label.check_gold(gold)
+        except typer.Exit:
+            raise
+        except Exception as error:  # the CLI boundary prints one line, never a traceback
+            _fail_phase3(error)
+        return
+    if sample is None:
+        raise typer.BadParameter(
+            "--sample is required unless --check is given", param_hint="--sample"
+        )
+    try:
+        guidance_label.run_labeller(sample, gold, docs_dir=docs)
+    except typer.Exit:
+        raise
+    except Exception as error:  # the CLI boundary prints one line, never a traceback
+        _fail_phase3(error)
+
+
+@app.command("extract-guidance")
+def extract_guidance(
+    db: Annotated[Path, typer.Option("--db", help="built database holding the press releases")],
+    data: Annotated[Path, typer.Option("--data", help="raw-cache directory for the llm endpoint")],
+    source: Annotated[
+        Literal["llm", "regex"], typer.Option("--source", help="extraction source: llm or regex")
+    ],
+    mode: Annotated[
+        Literal["recorded", "record", "live"],
+        typer.Option("--mode", help="LLM provider mode: recorded, record or live"),
+    ] = "recorded",
+    since: Annotated[
+        str | None, typer.Option("--since", help="earliest acceptance date, YYYY-MM-DD")
+    ] = None,
+    limit: Annotated[
+        int | None, typer.Option("--limit", help="maximum documents to process")
+    ] = None,
+) -> None:
+    """Extract forward guidance from the Item 2.02 press releases in ``--db``.
+
+    ``--source llm`` calls the provider in ``--mode`` (``recorded`` replays
+    cached responses from ``--data``, ``record``/``live`` call and store them);
+    ``--source regex`` is a dry run reporting the deterministic baseline's
+    counts. ``--since`` filters by acceptance date and ``--limit`` caps the
+    documents. Prints the documents, requests, cached, items, dropped and
+    failures counts. A Phase 3 module not implemented yet exits 2 with its
+    message.
+    """
+    if limit is not None and limit < 0:
+        raise typer.BadParameter("--limit must be zero or positive")
+    since_date: date | None = None
+    if since is not None:
+        try:
+            since_date = date.fromisoformat(since)
+        except ValueError:
+            _fail(f"--since must be a YYYY-MM-DD date; got {since!r}", code=2)
+    try:
+        report: ExtractRunReport = guidance_run.extract_guidance(
+            db, data, source=source, mode=mode, since=since_date, limit=limit
+        )
+    except typer.Exit:
+        raise
+    except Exception as error:  # the CLI boundary prints one line, never a traceback
+        _fail_phase3(error)
+    typer.echo(f"documents: {report.documents}")
+    typer.echo(f"requests: {report.requests}")
+    typer.echo(f"cached: {report.cached}")
+    typer.echo(f"items: {report.items}")
+    typer.echo(f"dropped: {report.dropped}")
+    typer.echo(f"failures: {report.failures}")
+
+
+@app.command("eval-guidance")
+def eval_guidance(
+    gold: Annotated[Path, typer.Option("--gold", help="gold JSONL file")],
+    docs: Annotated[Path, typer.Option("--docs", help="directory of cleaned document texts")],
+    source: Annotated[
+        Literal["llm", "regex", "both"],
+        typer.Option("--source", help="extraction source to evaluate: llm, regex or both"),
+    ],
+    split: Annotated[
+        Literal["dev", "test"], typer.Option("--split", help="sample split to evaluate")
+    ] = "dev",
+    final: Annotated[
+        bool, typer.Option("--final", help="record a final evaluation run on the test split")
+    ] = False,
+    recorded: Annotated[
+        Path | None,
+        typer.Option("--recorded", help="fixture root holding recorded LLM responses"),
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="output directory for the evaluation report")
+    ] = None,
+) -> None:
+    """Evaluate guidance extraction against the gold set and write the report.
+
+    ``--source regex`` runs the deterministic baseline directly on ``--docs``;
+    ``llm`` replays recorded responses from ``--recorded`` (never a live call)
+    and ``both`` does both. ``--split dev`` (default) is for tuning; ``--split
+    test`` is refused with exit 2 unless ``--final`` is given. Writes
+    ``guidance-eval.json`` and the Markdown table under ``--out``.
+    """
+    try:
+        cli_eval.run_eval(
+            gold,
+            docs,
+            source=source,
+            split=split,
+            final=final,
+            recorded=recorded,
+            out=out,
+        )
+    except typer.Exit:
+        raise
+    except Exception as error:  # the CLI boundary prints one line, never a traceback
+        _fail_phase3(error)
+
+
+@app.command("guidance")
+def guidance(
+    db: Annotated[Path, typer.Option("--db", help="DuckDB file to query")],
+    asof_ts: Annotated[str, typer.Option("--asof", help="ISO-8601 timestamp with a timezone")],
+    cik: Annotated[
+        str | None, typer.Option("--cik", help="issuer CIK (digits, zero-padded)")
+    ] = None,
+    ticker: Annotated[str | None, typer.Option("--ticker", help="issuer ticker")] = None,
+    metric: Annotated[str | None, typer.Option("--metric", help="guidance metric filter")] = None,
+    source: Annotated[
+        Literal["llm", "regex"], typer.Option("--source", help="guidance source: llm or regex")
+    ] = "llm",
+    json_output: Annotated[bool, typer.Option("--json", help="print JSON instead of text")] = False,
+) -> None:
+    """Print the forward guidance known for an issuer at ``--asof``.
+
+    One of ``--cik`` or ``--ticker`` identifies the issuer; ``--asof`` is a
+    timezone-aware ISO-8601 timestamp; ``--metric`` filters to one metric and
+    ``--source`` selects ``llm`` (default) or ``regex`` guidance. Each latest
+    item per ``(metric, period_type, fiscal_year, fiscal_quarter)`` with
+    ``acceptance_ts <= --asof`` is printed with its bounds, unit, qualifier,
+    evidence, accession and acceptance time; ``--json`` prints the same rows as
+    a JSON array. A Phase 3 module not implemented yet exits 2 with its message.
+    """
+    if (cik is None) == (ticker is None):
+        raise typer.BadParameter("exactly one of --cik or --ticker is required")
+    try:
+        cli_query.run_guidance_query(
+            db,
+            cik=cik,
+            ticker=ticker,
+            asof_ts=asof_ts,
+            metric=metric,
+            source=source,
+            json_output=json_output,
+        )
+    except typer.Exit:
+        raise
+    except Exception as error:  # the CLI boundary prints one line, never a traceback
+        _fail_phase3(error)
 
 
 if __name__ == "__main__":  # pragma: no cover - console-script entry is `edgarpit.cli:app`

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     Environment variables: ``SEC_USER_AGENT``, ``EDGARPIT_DB`` and
     ``EDGARPIT_RATE_LIMIT_RPS``; a ``.env`` file in the working directory is
     read when present (see ``.env.example``).
+
+    The optional Phase 3 LLM provider settings come from ``LLM_BASE_URL``,
+    ``LLM_MODEL``, ``LLM_API_KEY`` and ``LLM_EXTRA_HEADERS`` (a JSON object of
+    extra HTTP header names to values; decision A-46). ``llm_api_key`` is a
+    :class:`~pydantic.SecretStr`, so it is masked in ``repr`` and dumps and is
+    read through ``get_secret_value()`` only when a live request is made.
     """
 
     model_config = SettingsConfigDict(
@@ -64,3 +70,7 @@ class Settings(BaseSettings):
         default=Path("/tmp/ep/edgarpit.duckdb"),
         validation_alias=AliasChoices("EDGARPIT_DB", "edgarpit_db"),
     )
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: SecretStr | None = None
+    llm_extra_headers: dict[str, str] = Field(default_factory=dict)
