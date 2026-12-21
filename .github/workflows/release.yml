@@ -100,7 +100,7 @@ jobs:
           mkdir -p assets meta
           cp build/edgarpit.duckdb assets/
           cp build/build-info.json assets/
-          cp release/*.parquet release/manifest.json assets/
+          cp release/*.parquet release/explorer.duckdb release/manifest.json assets/
           (
             cd assets
             sha256sum -- *.duckdb *.parquet manifest.json build-info.json > SHA256SUMS
@@ -118,6 +118,7 @@ jobs:
           Assets:
 
           - edgarpit.duckdb - the complete database: raw staging tables, point-in-time fundamentals, USD-converted fundamentals, ratios, 8-K events and their text, and the FX series.
+          - explorer.duckdb - the slim database for the hosted explorer: materialised fundamentals, USD-converted fundamentals, ratios, 8-K events, 8-K text, filings and the issuer universe, with no raw staging tables.
           - fundamentals_pit.parquet - one row per reported value version, keyed by the accession and acceptance time of the filing that carried it.
           - fundamentals_pit_usd.parquet - the same versions converted to US dollars at the Bank of Canada rate published by their asof_ts; a row appears only once both its filing and its rate were public.
           - ratios_pit.parquet - ratios computed only from versions known at each row's asof_ts.
@@ -126,7 +127,7 @@ jobs:
           - filings_text.parquet - the text of every selected 8-K, split into item sections, known at the acceptance time of the filing it came from.
           - fx_daily.parquet - the Bank of Canada FXUSDCAD series with the instant each observation became public.
           - facts_raw.parquet - every XBRL fact as filed, before concept mapping, so a mapped value can be traced back to its source.
-          - manifest.json - row counts, SHA-256 per Parquet file and the SEC fetch date range this build used.
+          - manifest.json - row counts, SHA-256 per Parquet file and for explorer.duckdb, and the SEC fetch date range this build used.
           - build-info.json - package version, table row counts and raw-cache document counts.
           - SHA256SUMS - the SHA-256 of every file above.
 

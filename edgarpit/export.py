@@ -1,4 +1,4 @@
-"""Deterministic Parquet release with a manifest (FR-1.11, decision S-7).
+"""Deterministic Parquet release with a manifest (FR-1.11, decision S-7, A-51).
 
 :func:`export_release` writes one Parquet file per released table
 (``fundamentals_pit``, ``ratios_pit``, ``events_8k``, ``filings``,
@@ -7,6 +7,16 @@ release when the database holds them (decisions A-32 and A-38):
 ``fundamentals_pit_usd`` and ``filings_text`` from schema ``main`` and
 ``fx_daily`` from schema ``raw``. A v1.0.0 database has none of the three and
 exports exactly the five Phase 1 files.
+
+It also writes the slim ``explorer.duckdb`` for the hosted explorer (decision
+A-51): the ``main`` tables and views the explorer and query layer read
+(``fundamentals_pit``, ``fundamentals_pit_usd``, ``ratios_pit``, ``events_8k``,
+``filings``, ``filings_text`` and the ``universe`` table they draw issuer
+metadata from), materialised as ordinary tables in schema ``main`` and with no
+``raw`` tables. The materialised tables are optional one by one, so a database
+without the Phase 2 models still yields an explorer database it can read. Its
+name, size in bytes, SHA-256 and table list are recorded under
+``explorer_database`` in ``manifest.json``.
 
 - every file is written with ``COPY ... ORDER BY`` over the table's key
   columns and fixed writer settings (ZSTD, fixed row-group size), and the data
@@ -20,16 +30,24 @@ exports exactly the five Phase 1 files.
   SHA-256 of the written file and the schema (column names and types); the
   ``filings_text`` entry also carries ``text_bytes``, the uncompressed UTF-8
   size of the section text, so a release reviewer sees the size budget of the
-  one table whose rows can be arbitrarily long.
+  one table whose rows can be arbitrarily long;
+- ``explorer.duckdb`` is built from a fresh file with every materialised table
+  created in a fixed order and selected with a fixed ``ORDER BY``, using one
+  thread, DuckDB storage compatibility version ``v1.2.0`` and without ALP or
+  Roaring compression, so its content is deterministic; its size and SHA-256
+  are recorded in the manifest.
 
 The connection is used read-only in practice (the CLI opens it that way);
-writing the Parquet files does not modify the database.
+writing the Parquet files and attaching the temporary explorer database do not
+modify the source database.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +65,8 @@ PARQUET_ROW_GROUP_SIZE = 100_000
 # megabytes of text in one group.
 FILINGS_TEXT_ROW_GROUP_SIZE = 10_000
 PARQUET_COMPRESSION = "ZSTD"
+
+EXPLORER_DATABASE_NAME = "explorer.duckdb"
 
 
 @dataclass(frozen=True)
@@ -111,6 +131,72 @@ PHASE2_EXPORTS: tuple[ExportTable, ...] = (
 
 
 @dataclass(frozen=True)
+class ExplorerTable:
+    """One materialised table of ``explorer.duckdb`` (decision A-51).
+
+    ``name`` is the table name inside the explorer database's ``main`` schema,
+    ``sources`` are the full-database tables to try in order (the first one
+    that exists is copied; ``universe`` accepts a main copy or the raw
+    reference table the dbt views join), and ``order_by`` fixes the row order
+    written to the file. ``optional`` tables are omitted when none of their
+    sources exists, which keeps a database without the Phase 2 models
+    exportable.
+    """
+
+    name: str
+    sources: tuple[str, ...]
+    order_by: str
+    optional: bool = False
+
+
+# The explorer and query layer read only these main models; the full database
+# is materialised from views over raw on export because the explorer database
+# carries no raw tables (decision A-51). ``universe`` is the issuer table the
+# dbt views join to attach tickers and is copied into ``main`` so all issuer
+# metadata travels with the slim database.
+EXPLORER_TABLES: tuple[ExplorerTable, ...] = (
+    ExplorerTable(
+        name="fundamentals_pit",
+        sources=("main.fundamentals_pit",),
+        order_by="cik, field, period_start, period_end, accession",
+    ),
+    ExplorerTable(
+        name="fundamentals_pit_usd",
+        sources=("main.fundamentals_pit_usd",),
+        order_by="cik, field, period_start, period_end, accession",
+        optional=True,
+    ),
+    ExplorerTable(
+        name="ratios_pit",
+        sources=("main.ratios_pit",),
+        order_by="cik, ratio, period_start, period_end, asof_ts",
+    ),
+    ExplorerTable(
+        name="events_8k",
+        sources=("main.events_8k",),
+        order_by="cik, accession, item_code",
+    ),
+    ExplorerTable(
+        name="filings",
+        sources=("main.filings",),
+        order_by="cik, accession",
+    ),
+    ExplorerTable(
+        name="filings_text",
+        sources=("main.filings_text",),
+        order_by="accession, document, section_order, section",
+        optional=True,
+    ),
+    ExplorerTable(
+        name="universe",
+        sources=("main.universe", "raw.universe"),
+        order_by="cik, ticker",
+        optional=True,
+    ),
+)
+
+
+@dataclass(frozen=True)
 class FileEntry:
     """Manifest entry for one written Parquet file."""
 
@@ -137,6 +223,29 @@ class FileEntry:
 
 
 @dataclass(frozen=True)
+class ExplorerDatabaseEntry:
+    """Manifest entry for the slim ``explorer.duckdb`` database.
+
+    ``bytes`` is the file size on disk and ``sha256`` its lowercase hex
+    digest; ``tables`` lists the materialised ``main`` tables in creation
+    order.
+    """
+
+    file: str
+    bytes: int
+    sha256: str
+    tables: tuple[str, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "file": self.file,
+            "bytes": self.bytes,
+            "sha256": self.sha256,
+            "tables": list(self.tables),
+        }
+
+
+@dataclass(frozen=True)
 class FetchRange:
     """The oldest and newest ``fetched_at`` stamps in a raw manifest."""
 
@@ -155,6 +264,7 @@ class Manifest:
     database: str | None
     sec_fetch_range: FetchRange | None
     files: list[FileEntry]
+    explorer_database: ExplorerDatabaseEntry | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -164,6 +274,9 @@ class Manifest:
                 None if self.sec_fetch_range is None else self.sec_fetch_range.to_json()
             ),
             "files": [entry.to_json() for entry in self.files],
+            "explorer_database": (
+                None if self.explorer_database is None else self.explorer_database.to_json()
+            ),
         }
 
 
@@ -271,6 +384,82 @@ def _build_info_fetch_range(build_info: Path) -> FetchRange | None:
     return FetchRange(min=minimum, max=maximum)
 
 
+def _explorer_table_sources(con: duckdb.DuckDBPyConnection) -> list[tuple[ExplorerTable, str]]:
+    """Return the ``(table, source)`` pairs to materialise in ``explorer.duckdb``.
+
+    A required table keeps its first source so a missing one raises DuckDB's
+    catalog error; an optional table uses the first source that exists and is
+    skipped when none does.
+    """
+    selected: list[tuple[ExplorerTable, str]] = []
+    for table in EXPLORER_TABLES:
+        if not table.optional:
+            selected.append((table, table.sources[0]))
+            continue
+        source = next((name for name in table.sources if _table_exists(con, name)), None)
+        if source is not None:
+            selected.append((table, source))
+    return selected
+
+
+def _materialise_explorer_database(
+    con: duckdb.DuckDBPyConnection, out: Path
+) -> ExplorerDatabaseEntry:
+    """Write ``<out>/explorer.duckdb`` and return its manifest entry.
+
+    ``con`` is a connection to the source database (usually read-only). The
+    selected tables from :data:`EXPLORER_TABLES` are created in a fresh file
+    as materialised tables in schema ``main``, each with its fixed ``ORDER BY``
+    and in the fixed list order, then the temporary directory's file is moved
+    over ``<out>/explorer.duckdb``. The database file contains no raw tables
+    and no views.
+
+    One thread and compatibility version ``v1.2.0`` are used while
+    materialising: that version enables ZSTD string compression, so the long
+    8-K text stays small, while later compatibility versions write a
+    non-reproducible file header. ALP and Roaring compression are disabled
+    because they also leave non-reproducible bytes in their output. With
+    these settings the fixture build is byte-reproducible across exports too.
+    """
+    selected = _explorer_table_sources(con)
+    target = out / EXPLORER_DATABASE_NAME
+    alias = "explorer_export"
+    previous_threads = int(_scalar(con, "SELECT current_setting('threads')"))
+    previous_disabled = str(_scalar(con, "SELECT current_setting('disabled_compression_methods')"))
+    previous_version = str(_scalar(con, "SELECT current_setting('storage_compatibility_version')"))
+    disabled = [method.strip() for method in previous_disabled.split(",") if method.strip()]
+    for method in ("alp", "roaring"):
+        if method not in {existing.lower() for existing in disabled}:
+            disabled.append(method)
+    con.execute("SET threads = 1")
+    con.execute("SET storage_compatibility_version = 'v1.2.0'")
+    con.execute(f"SET disabled_compression_methods = '{', '.join(disabled)}'")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".explorer-", dir=out) as temporary:
+            staged = Path(temporary) / EXPLORER_DATABASE_NAME
+            literal = staged.as_posix().replace("'", "''")
+            con.execute(f"ATTACH '{literal}' AS {alias} (READ_WRITE)")
+            try:
+                for table, source in selected:
+                    con.execute(
+                        f"CREATE TABLE {alias}.main.{table.name} AS "
+                        f"SELECT * FROM {source} ORDER BY {table.order_by}"
+                    )
+            finally:
+                con.execute(f"DETACH DATABASE {alias}")
+            os.replace(staged, target)
+    finally:
+        con.execute(f"SET disabled_compression_methods = '{previous_disabled}'")
+        con.execute(f"SET storage_compatibility_version = '{previous_version}'")
+        con.execute(f"SET threads = {previous_threads}")
+    return ExplorerDatabaseEntry(
+        file=target.name,
+        bytes=target.stat().st_size,
+        sha256=_sha256(target),
+        tables=tuple(table.name for table, _source in selected),
+    )
+
+
 def export_release(
     con: duckdb.DuckDBPyConnection,
     out_dir: Path | str,
@@ -278,7 +467,7 @@ def export_release(
     raw_manifest: Path | None = None,
     build_info: Path | None = None,
 ) -> Manifest:
-    """Write the Parquet release and ``manifest.json`` under ``out_dir``.
+    """Write the Parquet release, ``explorer.duckdb`` and ``manifest.json`` under ``out_dir``.
 
     Every table in :data:`EXPORTS` becomes ``<out_dir>/<table>.parquet`` with a
     deterministic row order and fixed writer settings; re-exporting the same
@@ -292,15 +481,26 @@ def export_release(
     directory and treat ``manifest.json`` as the list of what the release
     contains.
 
+    :data:`EXPLORER_TABLES` are materialised into ``<out_dir>/explorer.duckdb``
+    (decision A-51): the slim database the hosted explorer downloads, holding
+    only schema ``main`` tables, each sorted by its fixed key, and no raw
+    tables. Tables whose source is absent (the Phase 2 models on a v1.0.0
+    database) are omitted; a required Phase 1 model that is absent raises
+    :class:`duckdb.Error`. The file is replaced atomically and its tables hold
+    the same rows in the same fixed row order on every export; the file's size
+    and SHA-256 are recorded in the manifest.
+
     ``manifest.json`` carries the build timestamp, the database file name, the
-    SEC fetch date range and a per-file size in bytes, row count, SHA-256 and
-    schema; ``filings_text`` also reports ``text_bytes``, the uncompressed
-    UTF-8 size of ``text``. The fetch range comes from ``raw_manifest`` (a raw
-    cache ``manifest.jsonl``) when given, else from ``build_info`` (the
-    ``build-info.json`` of a built database), else it is ``None``; a raw
-    manifest with no rows and a build info without a range also yield ``None``.
-    Timestamps in the manifest are UTC ISO-8601 with a ``Z`` suffix. Raises
-    :class:`duckdb.Error` for a missing Phase 1 table or a failed write,
+    SEC fetch date range, a per-file size in bytes, row count, SHA-256 and
+    schema, and an ``explorer_database`` object with the explorer database's
+    file name, size in bytes, SHA-256 and materialised tables; ``filings_text``
+    also reports ``text_bytes``, the uncompressed UTF-8 size of ``text``. The
+    fetch range comes from ``raw_manifest`` (a raw cache ``manifest.jsonl``)
+    when given, else from ``build_info`` (the ``build-info.json`` of a built
+    database), else it is ``None``; a raw manifest with no rows and a build
+    info without a range also yield ``None``. Timestamps in the manifest are
+    UTC ISO-8601 with a ``Z`` suffix. Raises :class:`duckdb.Error` for a
+    missing Phase 1 table or a failed write,
     :class:`FileNotFoundError`/:class:`ValueError` for a bad raw manifest or
     build info.
     """
@@ -335,11 +535,13 @@ def export_release(
                 text_bytes=_text_bytes(con, table),
             )
         )
+    explorer_database = _materialise_explorer_database(con, out)
     manifest = Manifest(
         build_timestamp=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         database=_database_name(con),
         sec_fetch_range=fetch_range,
         files=entries,
+        explorer_database=explorer_database,
     )
     (out / "manifest.json").write_text(
         json.dumps(manifest.to_json(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
