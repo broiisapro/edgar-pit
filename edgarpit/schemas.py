@@ -33,6 +33,30 @@ SECTION_PATTERN = rf"^(\d{{1,2}}\.\d{{2}}|{UNSEGMENTED})$"
 # FX (decision A-32): the Bank of Canada Valet daily series.
 FX_SOURCES = ["valet"]
 
+# Guidance records (decision A-45): forward-guidance items extracted from press
+# releases. The schema is frozen here; it joins
+# ``SCHEMAS``/``COLUMNS``/``DUCKDB_TYPES`` together with
+# ``tests/fixtures/staging`` when the storage model is added.
+GUIDANCE_SOURCES = ["llm", "regex"]
+GUIDANCE_METRICS = [
+    "revenue",
+    "eps_diluted",
+    "eps_adjusted",
+    "gross_margin",
+    "operating_margin",
+    "operating_income",
+    "net_income",
+    "ebitda_adjusted",
+    "capex",
+    "free_cash_flow",
+    "other",
+]
+GUIDANCE_BASES = ["gaap", "non_gaap", "unspecified"]
+GUIDANCE_PERIOD_TYPES = ["FY", "Q"]
+GUIDANCE_QUALIFIERS = ["range", "point", "approximately", "at_least", "at_most"]
+GUIDANCE_UNITS = ["USD", "CAD", "USD/shares", "CAD/shares", "percent"]
+GUIDANCE_CURRENCIES = ["USD", "CAD"]
+
 
 class FilingsSchema(pa.DataFrameModel):
     """One row per filing (section 6 ``raw.filings``)."""
@@ -162,6 +186,128 @@ class FxDailySchema(pa.DataFrameModel):
         strict = True
         ordered = True
         unique = ("series", "rate_date")
+
+
+class GuidanceSchema(pa.DataFrameModel):
+    """One row per extracted forward-guidance item (decision A-45).
+
+    ``source`` is the extractor (``llm`` or ``regex``), ``extractor_version``
+    the prompt or pattern-set version, and ``item_no`` the 1-based position in
+    the document for that source. ``metric_text`` is the document's own label,
+    ``basis`` the accounting basis, ``period_type`` ``FY`` or ``Q`` with
+    ``fiscal_year`` the fiscal year in the issuer's calendar and
+    ``fiscal_quarter`` 1-4 only for a quarter. ``low`` and ``high`` are amounts
+    in whole units or percentages in percent points (``42.5`` means 42.5 %); a
+    point estimate has ``low == high`` and an open-ended range leaves the
+    missing bound null. ``qualifier`` records the wording of the estimate.
+    ``unit`` is one of the A-45 units and ``currency`` is null exactly when the
+    unit is ``percent``. ``evidence`` is the verbatim supporting sentence
+    (1-500 characters). ``acceptance_ts`` and ``ts_imputed`` are copied from
+    ``raw.filings``: a guidance item is known only at its filing's acceptance
+    time. The unique key is ``(accession, document, source, item_no)``.
+    """
+
+    cik: str = pa.Field(str_matches=CIK_PATTERN)
+    accession: str = pa.Field(str_matches=ACCESSION_PATTERN)
+    document: str = pa.Field(str_length={"min_value": 1})
+    acceptance_ts: pl.Datetime("us", "UTC")  # type: ignore[valid-type]
+    ts_imputed: bool
+    source: str = pa.Field(isin=GUIDANCE_SOURCES)
+    extractor_version: str = pa.Field(str_length={"min_value": 1})
+    item_no: int = pa.Field(ge=1)
+    metric: str = pa.Field(isin=GUIDANCE_METRICS)
+    metric_text: str = pa.Field(str_length={"min_value": 1})
+    basis: str = pa.Field(isin=GUIDANCE_BASES)
+    period_type: str = pa.Field(isin=GUIDANCE_PERIOD_TYPES)
+    fiscal_year: int
+    fiscal_quarter: int = pa.Field(nullable=True, ge=1, le=4)
+    low: float = pa.Field(nullable=True)
+    high: float = pa.Field(nullable=True)
+    qualifier: str = pa.Field(isin=GUIDANCE_QUALIFIERS)
+    unit: str = pa.Field(isin=GUIDANCE_UNITS)
+    currency: str = pa.Field(nullable=True, isin=GUIDANCE_CURRENCIES)
+    evidence: str = pa.Field(str_length={"min_value": 1, "max_value": 500})
+
+    @pa.dataframe_check
+    def fiscal_quarter_matches_period_type(  # type: ignore[misc]  # pandera passes the model class, not an instance
+        cls, data: PolarsData
+    ) -> pl.LazyFrame:
+        """``fiscal_quarter`` is null exactly when ``period_type`` is ``FY``."""
+        matches = (pl.col("period_type") == "FY") == pl.col("fiscal_quarter").is_null()
+        return data.lazyframe.select(matches.alias("fiscal_quarter_matches_period_type"))
+
+    @pa.dataframe_check
+    def low_le_high(  # type: ignore[misc]  # pandera passes the model class, not an instance
+        cls, data: PolarsData
+    ) -> pl.LazyFrame:
+        """``low <= high`` whenever both bounds are present."""
+        both = pl.col("low").is_not_null() & pl.col("high").is_not_null()
+        ordered = ~both | (pl.col("low") <= pl.col("high"))
+        return data.lazyframe.select(ordered.alias("low_le_high"))
+
+    @pa.dataframe_check
+    def currency_matches_unit(  # type: ignore[misc]  # pandera passes the model class, not an instance
+        cls, data: PolarsData
+    ) -> pl.LazyFrame:
+        """``currency`` is null exactly when ``unit`` is ``percent``."""
+        matches = (pl.col("unit") == "percent") == pl.col("currency").is_null()
+        return data.lazyframe.select(matches.alias("currency_matches_unit"))
+
+    class Config:
+        strict = True
+        ordered = True
+        unique = ("accession", "document", "source", "item_no")
+
+
+# ``raw.guidance`` column list and DuckDB types (decision A-45). They move into
+# ``COLUMNS`` and ``DUCKDB_TYPES`` together with the other staging tables when
+# the storage model is added; until then they live next to the schema so
+# consumers can already build and query the table.
+GUIDANCE_COLUMNS: list[str] = [
+    "cik",
+    "accession",
+    "document",
+    "acceptance_ts",
+    "ts_imputed",
+    "source",
+    "extractor_version",
+    "item_no",
+    "metric",
+    "metric_text",
+    "basis",
+    "period_type",
+    "fiscal_year",
+    "fiscal_quarter",
+    "low",
+    "high",
+    "qualifier",
+    "unit",
+    "currency",
+    "evidence",
+]
+
+GUIDANCE_DUCKDB_TYPES: dict[str, str] = {
+    "cik": "VARCHAR(10)",
+    "accession": "VARCHAR",
+    "document": "VARCHAR",
+    "acceptance_ts": "TIMESTAMPTZ",
+    "ts_imputed": "BOOLEAN",
+    "source": "VARCHAR",
+    "extractor_version": "VARCHAR",
+    "item_no": "INTEGER",
+    "metric": "VARCHAR",
+    "metric_text": "VARCHAR",
+    "basis": "VARCHAR",
+    "period_type": "VARCHAR",
+    "fiscal_year": "INTEGER",
+    "fiscal_quarter": "INTEGER",
+    "low": "DOUBLE",
+    "high": "DOUBLE",
+    "qualifier": "VARCHAR",
+    "unit": "VARCHAR",
+    "currency": "VARCHAR",
+    "evidence": "VARCHAR",
+}
 
 
 SCHEMAS: dict[str, type[pa.DataFrameModel]] = {

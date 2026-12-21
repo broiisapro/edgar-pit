@@ -1,12 +1,14 @@
-"""In-memory builders for the Phase 2 tables.
+"""In-memory builders for the Phase 2 and Phase 3 tables.
 
-The three tables follow the frozen contracts of ``docs/architecture.md``:
-``raw.filings_text`` and ``raw.fx_daily`` (section 6) and
-``main.fundamentals_pit_usd`` (section 7), so query and dbt work can be tested
-without a fetch, a fixture tree or a dbt run. Callers pass :class:`FilingsTextRow`,
-:class:`FxDailyRow` and :class:`FundamentalUsdRow` values to the frame builders,
-which validate against the Pandera schemas where one exists, or to
-:func:`build_phase2_db`, which creates the tables in a DuckDB database.
+The tables follow the frozen contracts of ``docs/architecture.md``:
+``raw.filings_text`` and ``raw.fx_daily`` (section 6),
+``main.fundamentals_pit_usd`` (section 7), and the Phase 3 ``raw.guidance`` and
+``main.guidance_pit`` tables (decision A-45), so query and dbt work can be
+tested without a fetch, a fixture tree or a dbt run. Callers pass
+:class:`FilingsTextRow`, :class:`FxDailyRow`, :class:`FundamentalUsdRow` and
+:class:`GuidanceRow` values to the frame builders, which validate against the
+Pandera schemas where one exists, or to :func:`build_phase2_db` /
+:func:`build_phase3_db`, which create the tables in a DuckDB database.
 
 Every timestamp is timezone-aware UTC and every date is a ``datetime.date``.
 The builders derive the values that must agree with another column
@@ -27,7 +29,14 @@ from zoneinfo import ZoneInfo
 import duckdb
 import polars as pl
 
-from edgarpit.schemas import FilingsTextSchema, FxDailySchema, duckdb_ddl
+from edgarpit.schemas import (
+    GUIDANCE_COLUMNS,
+    GUIDANCE_DUCKDB_TYPES,
+    FilingsTextSchema,
+    FxDailySchema,
+    GuidanceSchema,
+    duckdb_ddl,
+)
 
 TORONTO = ZoneInfo("America/Toronto")
 
@@ -565,4 +574,278 @@ def build_phase2_db(
         con.execute("INSERT INTO main.fundamentals_pit_usd SELECT * FROM _doubles_usd")
     finally:
         con.unregister("_doubles_usd")
+    return con
+
+
+# --- Phase 3: raw.guidance and main.guidance_pit (decision A-45) ------------
+
+
+@dataclass(frozen=True)
+class GuidanceRow:
+    """One ``raw.guidance`` row (decision A-45).
+
+    ``cik`` is the zero-padded issuer CIK, ``accession``/``document`` identify
+    the Item 2.02 press release (``document`` is the ``EX-99.1`` file name), and
+    ``acceptance_ts``/``ts_imputed`` are copied from ``raw.filings``. ``source``
+    is ``llm`` or ``regex``; ``extractor_version`` defaults to the current
+    version of that source when ``None``, and ``item_no`` is the 1-based
+    position in the document for that source. ``metric``/``metric_text``/
+    ``basis``/``period_type``/``fiscal_year``/``fiscal_quarter``/``low``/
+    ``high``/``qualifier``/``unit``/``currency``/``evidence`` follow the A-45
+    columns: ``low`` and ``high`` are whole units or percent points (a point
+    estimate has ``low == high``, an open end leaves one bound null),
+    ``fiscal_quarter`` is null exactly for ``FY``, ``currency`` is null exactly
+    for ``percent`` and ``evidence`` is the supporting sentence.
+    """
+
+    cik: str
+    accession: str
+    document: str
+    metric: str
+    metric_text: str
+    period_type: str
+    fiscal_year: int
+    low: float | None
+    high: float | None
+    evidence: str
+    unit: str = _US_DOLLAR
+    currency: str | None = _US_DOLLAR
+    basis: str = "unspecified"
+    qualifier: str = "point"
+    fiscal_quarter: int | None = None
+    source: str = "llm"
+    extractor_version: str | None = None
+    item_no: int = 1
+    acceptance_ts: datetime = datetime(2025, 10, 30, 20, 5, tzinfo=UTC)
+    ts_imputed: bool = False
+
+
+def _guidance_schema() -> dict[str, Any]:
+    return {
+        "cik": pl.String,
+        "accession": pl.String,
+        "document": pl.String,
+        "acceptance_ts": pl.Datetime("us", "UTC"),
+        "ts_imputed": pl.Boolean,
+        "source": pl.String,
+        "extractor_version": pl.String,
+        "item_no": pl.Int64,
+        "metric": pl.String,
+        "metric_text": pl.String,
+        "basis": pl.String,
+        "period_type": pl.String,
+        "fiscal_year": pl.Int64,
+        "fiscal_quarter": pl.Int64,
+        "low": pl.Float64,
+        "high": pl.Float64,
+        "qualifier": pl.String,
+        "unit": pl.String,
+        "currency": pl.String,
+        "evidence": pl.String,
+    }
+
+
+def _guidance_version(row: GuidanceRow) -> str:
+    if row.extractor_version is not None:
+        return row.extractor_version
+    return "prompt-v1" if row.source == "llm" else "regex-v1"
+
+
+def _guidance_values(row: GuidanceRow) -> tuple[object, ...]:
+    return (
+        row.cik,
+        row.accession,
+        row.document,
+        row.acceptance_ts,
+        row.ts_imputed,
+        row.source,
+        _guidance_version(row),
+        row.item_no,
+        row.metric,
+        row.metric_text,
+        row.basis,
+        row.period_type,
+        row.fiscal_year,
+        row.fiscal_quarter,
+        row.low,
+        row.high,
+        row.qualifier,
+        row.unit,
+        row.currency,
+        row.evidence,
+    )
+
+
+def default_guidance() -> list[GuidanceRow]:
+    """Three guidance items across the three fixture issuers and both sources."""
+    return [
+        GuidanceRow(
+            cik="0000320193",
+            accession="0000320193-25-000080",
+            document="a8kexhibit991.htm",
+            metric="revenue",
+            metric_text="total revenue",
+            basis="gaap",
+            period_type="Q",
+            fiscal_year=2026,
+            fiscal_quarter=1,
+            low=105_000_000_000.0,
+            high=110_000_000_000.0,
+            qualifier="range",
+            unit=_US_DOLLAR,
+            currency=_US_DOLLAR,
+            evidence=(
+                "The Company expects first quarter total revenue between "
+                "$105 billion and $110 billion."
+            ),
+        ),
+        GuidanceRow(
+            cik="0000320193",
+            accession="0000320193-25-000080",
+            document="a8kexhibit991.htm",
+            item_no=2,
+            metric="gross_margin",
+            metric_text="gross margin",
+            basis="gaap",
+            period_type="Q",
+            fiscal_year=2026,
+            fiscal_quarter=1,
+            low=46.5,
+            high=46.5,
+            qualifier="approximately",
+            unit="percent",
+            currency=None,
+            evidence="We anticipate gross margin of approximately 46.5% for the first quarter.",
+        ),
+        GuidanceRow(
+            cik="0001000275",
+            accession="0001000275-25-000010",
+            document="ry-ex991.htm",
+            source="regex",
+            metric="eps_adjusted",
+            metric_text="adjusted earnings per share",
+            basis="non_gaap",
+            period_type="FY",
+            fiscal_year=2026,
+            low=14.25,
+            high=14.25,
+            qualifier="point",
+            unit="CAD/shares",
+            currency=_CAD,
+            evidence="We expect fiscal 2026 adjusted earnings per share of C$14.25.",
+        ),
+    ]
+
+
+def guidance_frame(rows: Iterable[GuidanceRow] | None = None) -> pl.DataFrame:
+    """Return a ``raw.guidance`` frame valid under :class:`GuidanceSchema`.
+
+    ``rows`` defaults to :func:`default_guidance`. Each row's
+    ``extractor_version`` is derived from its source when ``None``; the frame
+    is validated before it is returned, so a row that breaks the contract raises
+    :class:`pandera.errors.SchemaError`.
+    """
+    selected = default_guidance() if rows is None else list(rows)
+    frame = pl.DataFrame(
+        [_guidance_values(row) for row in selected],
+        schema=_guidance_schema(),
+        orient="row",
+    )
+    GuidanceSchema.validate(frame)
+    return frame
+
+
+# ``main.guidance_pit``: the raw columns in contract order, then the ticker
+# joined from ``raw.universe`` (decision A-45).
+MAIN_GUIDANCE_PIT_COLUMNS: list[str] = [*GUIDANCE_COLUMNS, "ticker"]
+
+
+def main_guidance_pit_frame(
+    rows: Iterable[GuidanceRow] | None = None,
+    tickers: dict[str, str | None] | None = None,
+) -> pl.DataFrame:
+    """Return a ``main.guidance_pit`` frame: the raw columns plus ``ticker``.
+
+    ``rows`` defaults to :func:`default_guidance`; ``tickers`` maps a CIK to
+    the issuer ticker (default: the three fixture issuers, so the default frame
+    carries ``AAPL`` and ``RY``). A CIK missing from the mapping gets a null
+    ticker, like the dbt model's left join on ``raw.universe``. No Pandera
+    schema is frozen for this dbt output model, so the frame carries the
+    documented dtypes and the caller checks the values.
+    """
+    selected = default_guidance() if rows is None else list(rows)
+    frame = pl.DataFrame(
+        [_guidance_values(row) for row in selected],
+        schema=_guidance_schema(),
+        orient="row",
+    )
+    mapping: dict[str, str | None] = DEFAULT_TICKERS if tickers is None else tickers
+    return frame.with_columns(
+        pl.col("cik").replace_strict(mapping, default=None, return_dtype=pl.String).alias("ticker")
+    ).select(MAIN_GUIDANCE_PIT_COLUMNS)
+
+
+def _guidance_ddl(table: str, extra_columns: dict[str, str] | None = None) -> str:
+    types = dict(GUIDANCE_DUCKDB_TYPES)
+    if extra_columns:
+        types.update(extra_columns)
+    columns = ",\n    ".join(f"{name} {dtype}" for name, dtype in types.items())
+    return f"CREATE TABLE {table} (\n    {columns}\n)"
+
+
+def create_guidance_tables(
+    con: duckdb.DuckDBPyConnection,
+    frame: pl.DataFrame | None = None,
+    *,
+    tickers: dict[str, str | None] | None = None,
+) -> None:
+    """Create ``raw.guidance`` and ``main.guidance_pit`` in ``con``.
+
+    ``con`` is an open connection; ``frame`` is a validated ``raw.guidance``
+    frame (default: :func:`guidance_frame` of the default rows) and ``tickers``
+    maps a CIK to the issuer ticker as in :func:`main_guidance_pit_frame`
+    (default: the three fixture issuers). Both tables are created from scratch
+    with the contract's DuckDB types, ``raw.guidance`` from the frame and
+    ``main.guidance_pit`` from the same rows plus the joined ticker. Raises
+    :class:`duckdb.Error` when the connection cannot create the tables.
+    """
+    raw = guidance_frame() if frame is None else frame
+    con.execute("CREATE SCHEMA IF NOT EXISTS raw")
+    con.execute("CREATE SCHEMA IF NOT EXISTS main")
+    con.execute(_guidance_ddl("raw.guidance"))
+    con.register("_doubles_guidance_raw", raw)
+    try:
+        con.execute("INSERT INTO raw.guidance SELECT * FROM _doubles_guidance_raw")
+    finally:
+        con.unregister("_doubles_guidance_raw")
+    mapping: dict[str, str | None] = DEFAULT_TICKERS if tickers is None else tickers
+    main = raw.with_columns(
+        pl.col("cik").replace_strict(mapping, default=None, return_dtype=pl.String).alias("ticker")
+    ).select(MAIN_GUIDANCE_PIT_COLUMNS)
+    con.execute(_guidance_ddl("main.guidance_pit", {"ticker": "VARCHAR"}))
+    con.register("_doubles_guidance_main", main)
+    try:
+        con.execute("INSERT INTO main.guidance_pit SELECT * FROM _doubles_guidance_main")
+    finally:
+        con.unregister("_doubles_guidance_main")
+
+
+def build_phase3_db(
+    *,
+    guidance: pl.DataFrame | None = None,
+    tickers: dict[str, str | None] | None = None,
+    path: str | Path | None = None,
+) -> duckdb.DuckDBPyConnection:
+    """Create the Phase 3 tables, filled with the given guidance frame.
+
+    ``raw.guidance`` and ``main.guidance_pit`` are created by
+    :func:`create_guidance_tables`. A ``None`` frame uses
+    :func:`guidance_frame` of the default rows, so ``build_phase3_db()`` returns
+    a usable database. ``path`` selects the database file; without it the
+    database is in memory. The session timezone is UTC (decision A-5) and the
+    returned connection is open: the caller closes it.
+    """
+    con = duckdb.connect(":memory:" if path is None else str(path))
+    con.execute("SET TimeZone='UTC'")
+    create_guidance_tables(con, guidance, tickers=tickers)
     return con
