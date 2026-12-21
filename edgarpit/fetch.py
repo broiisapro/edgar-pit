@@ -16,10 +16,12 @@ pages and companyfacts are re-fetched when ``refresh`` is true, each under a
 new ``fetched_at`` and never overwriting an earlier copy (decision A-4); with
 ``refresh`` false only a missing document is fetched, which makes an
 interrupted run resumable. A header 404 is recorded in the report and is not
-fatal: the filing falls back to ``filing_date_eod`` (decision A-1). Any other
-final HTTP error is fatal for that issuer, recorded in its report, and the run
-continues with the next issuer; the caller turns a report with errors into a
-non-zero exit.
+fatal: the filing falls back to ``filing_date_eod`` (decision A-1). The client
+also records the 404 as an absent cache row (decision A-52), so later runs skip
+that header and count it as ``known missing`` until it is re-requested through
+:func:`fetch_universe_rechecking_absent`; any other final HTTP error is fatal
+for that issuer, recorded in its report, and the run continues with the next
+issuer; the caller turns a report with errors into a non-zero exit.
 
 With ``incremental`` true each issuer is probed with one submissions request and
 compared with the newest cached copy (:func:`submissions_unchanged`). An
@@ -53,7 +55,7 @@ import polars as pl
 from edgarpit.ingest.companyfacts import parse_companyfacts
 from edgarpit.ingest.headers import required_accessions
 from edgarpit.ingest.submissions import parse_submissions
-from edgarpit.rawcache import RawCache
+from edgarpit.rawcache import CacheStatus, RawCache
 from edgarpit.sec_client import (
     SecClient,
     SecClientError,
@@ -79,9 +81,11 @@ class IssuerFetchReport:
     Counts are per run: ``submissions``, ``pages`` and ``companyfacts`` are the
     documents fetched this run (a warm cache and ``refresh=False`` make them 0),
     ``headers_fetched`` are new immutable headers stored, ``headers_cached``
-    headers already present (never re-fetched), ``headers_404`` the accessions
-    whose header URL answered 404, and ``requests`` the logical GETs issued to
-    SEC (retries are not counted separately). ``errors`` holds the final
+    headers already present (never re-fetched), ``headers_known_missing``
+    headers whose newest cache entry is an absent row and were skipped this run,
+    ``headers_404`` the accessions whose header URL answered 404 this run, and
+    ``requests`` the logical GETs issued to SEC (retries are not counted
+    separately). ``errors`` holds the final
     failures after retries; an issuer with errors is fatal only for that
     issuer. ``unchanged`` is true when an incremental run found the issuer's
     submissions document unchanged and stopped after the probe, so pages,
@@ -96,6 +100,7 @@ class IssuerFetchReport:
     headers_fetched: int = 0
     headers_cached: int = 0
     headers_404: list[str] = field(default_factory=list)
+    headers_known_missing: int = 0
     requests: int = 0
     errors: list[str] = field(default_factory=list)
     unchanged: bool = False
@@ -150,13 +155,18 @@ class FetchReport:
         return sum(issuer.headers_cached for issuer in self.issuers)
 
     @property
+    def headers_known_missing(self) -> int:
+        """Headers skipped across every issuer because the cache records them absent."""
+        return sum(issuer.headers_known_missing for issuer in self.issuers)
+
+    @property
     def headers_not_found(self) -> int:
         """Header URLs that answered 404 across every issuer."""
         return sum(issuer.headers_not_found for issuer in self.issuers)
 
     @property
     def headers_404(self) -> list[str]:
-        """Accessions whose header URLs answered 404 across every issuer."""
+        """Accessions whose header URLs answered 404 this run, across every issuer."""
         return [accession for issuer in self.issuers for accession in issuer.headers_404]
 
     @property
@@ -250,16 +260,27 @@ def _fetch_headers(
     client: SecClient,
     report: IssuerFetchReport,
     pairs: Sequence[tuple[str, str]],
+    *,
+    recheck_absent: bool = False,
 ) -> None:
     """Fetch every required header that is not already in the cache.
 
-    A 404 is appended to ``report.headers_404`` and skipped; any other final
-    :class:`SecClientError` stops this issuer (its remaining headers stay for
-    the next run) and is recorded in ``report.errors``.
+    A header whose newest cache status is present is counted in
+    ``report.headers_cached``; one whose newest cache row is absent is counted
+    in ``report.headers_known_missing`` and skipped unless ``recheck_absent``
+    is true. A requested header that answers 404 is appended to
+    ``report.headers_404`` and skipped (the client also records it as an absent
+    cache row); any other final :class:`SecClientError` stops this issuer (its
+    remaining headers stay for the next run) and is recorded in
+    ``report.errors``.
     """
     for cik, accession in pairs:
-        if cache.latest("headers", cik, accession) is not None:
+        status = cache.latest_status("headers", cik, accession)
+        if status is CacheStatus.PRESENT:
             report.headers_cached += 1
+            continue
+        if status is CacheStatus.ABSENT and not recheck_absent:
+            report.headers_known_missing += 1
             continue
         try:
             client.get_text(header_url(cik, accession))
@@ -300,6 +321,7 @@ def _fetch_issuer(
     *,
     refresh: bool,
     incremental: bool,
+    recheck_absent: bool = False,
 ) -> IssuerFetchReport:
     """Fetch one issuer; never raises, records failures in the returned report.
 
@@ -307,7 +329,7 @@ def _fetch_issuer(
     when ``refresh`` is false, because it is the change probe (decision A-34).
     An unchanged issuer stops there with ``unchanged`` set; for a changed issuer
     ``refresh`` governs the pages and the companyfacts document exactly as in a
-    full run.
+    full run. ``recheck_absent`` is forwarded to :func:`_fetch_headers`.
     """
     report = IssuerFetchReport(cik=issuer.cik or "", ticker=issuer.ticker)
     if issuer.cik is None:
@@ -370,7 +392,7 @@ def _fetch_issuer(
         except ValueError as error:
             raise FetchError(f"submissions for CIK {cik}: {error}") from error
         pairs = required_accessions(frame, _fact_accessions(cik, companyfacts))
-        _fetch_headers(cache, client, report, pairs)
+        _fetch_headers(cache, client, report, pairs, recheck_absent=recheck_absent)
     except (SecClientError, FetchError) as error:
         report.errors.append(str(error))
     return report
@@ -477,50 +499,27 @@ def submissions_unchanged(cached: Mapping[str, Any] | None, fresh: Mapping[str, 
     return cached_key == fresh_key
 
 
-def fetch_universe(
+def _fetch_universe(
     issuers: Sequence[Issuer],
     out_dir: Path | str,
     *,
     client: SecClient,
-    refresh: bool = True,
-    incremental: bool = False,
+    refresh: bool,
+    incremental: bool,
+    recheck_absent: bool,
 ) -> FetchReport:
-    """Fetch ``issuers`` into the raw cache rooted at ``out_dir``.
-
-    ``client`` must be configured to write into ``out_dir`` (its
-    :class:`~edgarpit.rawcache.RawCache` root); it is used for every request so
-    the whole run shares one rate limiter. With ``refresh`` true submissions,
-    pages and companyfacts get a new copy per run; headers are always fetched
-    only when missing. Documents with ``refresh`` false come from the cache
-    when present, so a warm cache is untouched. Returns a :class:`FetchReport`
-    whose ``ok`` is false when any issuer failed with a non-404 error; a header
-    404 is counted but not fatal. Never raises for an issuer-level failure.
-
-    With ``incremental`` true each issuer costs exactly one submissions request:
-    when that document equals the newest cached one (newest accession and filing
-    count, :func:`submissions_unchanged`) the issuer's pages, companyfacts and
-    headers are skipped, ``IssuerFetchReport.unchanged`` is set and
-    ``FetchReport.skipped_unchanged`` counts it (decision A-34). The probed
-    submissions body is stored under a new ``fetched_at`` because the injected
-    client writes every 200 response and it is the evidence for the comparison;
-    no page, companyfacts or header file is written for a skipped issuer. A
-    changed or uncached issuer takes the normal full path, and ``refresh`` still
-    decides whether its documents are re-fetched or reused from the cache.
-
-    The trade-off (decision A-34): a late XBRL correction inside companyfacts
-    that adds no filing and changes no filing count is invisible to the probe,
-    so an issuer may be skipped until the next run with ``incremental`` false.
-    No ``full_refresh_every`` counter exists because it would need state outside
-    the raw cache to count runs, which the CLI does not keep and a fresh process
-    could not read; a scheduled non-incremental run (``refresh=True``, the
-    default) already re-fetches every document and is the documented remedy.
-    """
+    """Shared implementation of :func:`fetch_universe` and its recheck variant."""
     start = time.monotonic()
     cache = RawCache(out_dir)
     report = FetchReport()
     for issuer in issuers:
         issuer_report = _fetch_issuer(
-            issuer, cache, client, refresh=refresh, incremental=incremental
+            issuer,
+            cache,
+            client,
+            refresh=refresh,
+            incremental=incremental,
+            recheck_absent=recheck_absent,
         )
         report.issuers.append(issuer_report)
         if issuer_report.unchanged:
@@ -542,13 +541,14 @@ def fetch_universe(
         else:
             LOGGER.info(
                 "[%s] %s: %d documents, %d pages, %d headers fetched, %d cached, "
-                "%d not found, %d requests",
+                "%d known missing, %d not found, %d requests",
                 issuer_report.cik or "-",
                 issuer.ticker,
                 issuer_report.documents,
                 issuer_report.pages,
                 issuer_report.headers_fetched,
                 issuer_report.headers_cached,
+                issuer_report.headers_known_missing,
                 issuer_report.headers_not_found,
                 issuer_report.requests,
             )
@@ -560,3 +560,85 @@ def fetch_universe(
         )
     report.elapsed_seconds = time.monotonic() - start
     return report
+
+
+def fetch_universe(
+    issuers: Sequence[Issuer],
+    out_dir: Path | str,
+    *,
+    client: SecClient,
+    refresh: bool = True,
+    incremental: bool = False,
+) -> FetchReport:
+    """Fetch ``issuers`` into the raw cache rooted at ``out_dir``.
+
+    ``client`` must be configured to write into ``out_dir`` (its
+    :class:`~edgarpit.rawcache.RawCache` root); it is used for every request so
+    the whole run shares one rate limiter. With ``refresh`` true submissions,
+    pages and companyfacts get a new copy per run; headers are always fetched
+    only when missing. Documents with ``refresh`` false come from the cache
+    when present, so a warm cache is untouched. Returns a :class:`FetchReport`
+    whose ``ok`` is false when any issuer failed with a non-404 error; a header
+    404 is counted but not fatal. Never raises for an issuer-level failure.
+
+    A header 404 is stored by the client as an absent cache row (decision
+    A-52); later runs skip headers whose newest row is absent and count them in
+    ``headers_known_missing`` instead of requesting them again. To re-request
+    those headers, call :func:`fetch_universe_rechecking_absent` (what the
+    ``fetch --recheck-absent`` command runs).
+
+    With ``incremental`` true each issuer costs exactly one submissions request:
+    when that document equals the newest cached one (newest accession and filing
+    count, :func:`submissions_unchanged`) the issuer's pages, companyfacts and
+    headers are skipped, ``IssuerFetchReport.unchanged`` is set and
+    ``FetchReport.skipped_unchanged`` counts it (decision A-34). The probed
+    submissions body is stored under a new ``fetched_at`` because the injected
+    client writes every 200 response and it is the evidence for the comparison;
+    no page, companyfacts or header file is written for a skipped issuer. A
+    changed or uncached issuer takes the normal full path, and ``refresh`` still
+    decides whether its documents are re-fetched or reused from the cache.
+
+    The trade-off (decision A-34): a late XBRL correction inside companyfacts
+    that adds no filing and changes no filing count is invisible to the probe,
+    so an issuer may be skipped until the next run with ``incremental`` false.
+    No ``full_refresh_every`` counter exists because it would need state outside
+    the raw cache to count runs, which the CLI does not keep and a fresh process
+    could not read; a scheduled non-incremental run (``refresh=True``, the
+    default) already re-fetches every document and is the documented remedy.
+    """
+    return _fetch_universe(
+        issuers,
+        out_dir,
+        client=client,
+        refresh=refresh,
+        incremental=incremental,
+        recheck_absent=False,
+    )
+
+
+def fetch_universe_rechecking_absent(
+    issuers: Sequence[Issuer],
+    out_dir: Path | str,
+    *,
+    client: SecClient,
+    refresh: bool = True,
+    incremental: bool = False,
+) -> FetchReport:
+    """Fetch like :func:`fetch_universe`, re-requesting headers known to be 404.
+
+    Takes the same arguments and returns the same :class:`FetchReport` with the
+    same logging and error rules as :func:`fetch_universe`; the one difference
+    is that a header whose newest cache row is absent is requested again
+    instead of counted in ``headers_known_missing`` (decision A-52). A second
+    404 appends a fresh absent row and counts in ``headers_not_found``; a 200
+    stores the body and supersedes the absence. This is the entry point of
+    ``edgarpit fetch --recheck-absent``.
+    """
+    return _fetch_universe(
+        issuers,
+        out_dir,
+        client=client,
+        refresh=refresh,
+        incremental=incremental,
+        recheck_absent=True,
+    )

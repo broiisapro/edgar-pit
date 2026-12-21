@@ -21,9 +21,9 @@ import pytest
 import respx
 
 from edgarpit.config import Settings
-from edgarpit.fetch import fetch_universe, submissions_unchanged
-from edgarpit.rawcache import RawCache
-from edgarpit.sec_client import SecClient, classify, submissions_url
+from edgarpit.fetch import fetch_universe, fetch_universe_rechecking_absent, submissions_unchanged
+from edgarpit.rawcache import CacheStatus, RawCache
+from edgarpit.sec_client import SecClient, classify, header_url, submissions_url
 from edgarpit.universe import Issuer, load_universe
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +31,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "sec"
 RAW = FIXTURES / "raw"
 RY_CIK = "0001000275"
 APPLE_CIK = "0000320193"
+APPLE_HEADER_404 = "0000320193-25-000077"
 SEC_URLS = r"https://(data|www)\.sec\.gov/.*"
 
 
@@ -468,3 +469,122 @@ def test_a_failed_probe_fails_only_that_issuer(tmp_path: Path) -> None:
     assert (ryan.pages, ryan.companyfacts) == (0, 0)
     assert apple.unchanged
     assert report.skipped_unchanged == 1
+
+
+def test_a_header_404_is_recorded_as_absent_and_skipped_later(tmp_path: Path) -> None:
+    issuers = fixture_issuers(("AAPL",))
+    client = build_client(tmp_path)
+    recorder = Recorder()
+    missing_url = header_url(APPLE_CIK, APPLE_HEADER_404)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == missing_url:
+            recorder.calls.append(missing_url)
+            return httpx.Response(404)
+        return recorder(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=handler)
+        first = fetch_universe(issuers, tmp_path, client=client)
+        cache = RawCache(tmp_path)
+        assert cache.latest_status("headers", APPLE_CIK, APPLE_HEADER_404) is CacheStatus.ABSENT
+        assert cache.latest("headers", APPLE_CIK, APPLE_HEADER_404) is None
+        assert not (tmp_path / "raw" / "headers" / APPLE_CIK / APPLE_HEADER_404).exists()
+        absent_rows = [
+            row
+            for row in cache.manifest_rows()
+            if row.get("absent") is True and row.get("key") == APPLE_HEADER_404
+        ]
+        assert len(absent_rows) == 1
+        assert absent_rows[0]["endpoint"] == "headers"
+        assert absent_rows[0]["http_status"] == 404
+        assert not {"path", "sha256", "bytes"} & set(absent_rows[0])
+        recorder.calls.clear()
+        second = fetch_universe(issuers, tmp_path, client=client)
+        second_calls = list(recorder.calls)
+        recorder.calls.clear()
+        recheck = fetch_universe_rechecking_absent(issuers, tmp_path, client=client)
+        recheck_calls = list(recorder.calls)
+
+    assert first.ok
+    first_row = first.issuers[0]
+    assert first_row.headers_404 == [APPLE_HEADER_404]
+    assert first_row.headers_not_found == 1
+    assert first_row.headers_known_missing == 0
+    assert first.headers_not_found == 1
+    assert first.headers_known_missing == 0
+    required_count = first_row.headers_fetched + 1
+    assert first_row.headers_cached == 0
+
+    assert second.ok
+    second_row = second.issuers[0]
+    assert second_row.headers_404 == []
+    assert second_row.headers_not_found == 0
+    assert second_row.headers_known_missing == 1
+    assert second_row.headers_fetched == 0
+    assert second_row.headers_cached == required_count - 1
+    assert second.requests == 2 + page_count(APPLE_CIK)
+    assert missing_url not in second_calls
+    assert len(second_calls) == second.requests
+
+    assert recheck.ok
+    recheck_row = recheck.issuers[0]
+    assert recheck_row.headers_404 == [APPLE_HEADER_404]
+    assert recheck_row.headers_not_found == 1
+    assert recheck_row.headers_known_missing == 0
+    assert recheck_calls.count(missing_url) == 1
+    absent_rows = [
+        row
+        for row in RawCache(tmp_path).manifest_rows()
+        if row.get("absent") is True and row.get("key") == APPLE_HEADER_404
+    ]
+    assert len(absent_rows) == 2
+
+
+def test_a_header_recheck_that_now_returns_200_supersedes_the_absent_row(
+    tmp_path: Path,
+) -> None:
+    issuers = fixture_issuers(("AAPL",))
+    client = build_client(tmp_path)
+    recorder = Recorder()
+    missing_url = header_url(APPLE_CIK, APPLE_HEADER_404)
+    durable = fixture_body(missing_url)
+    assert durable is not None
+    state = {"missing": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == missing_url:
+            recorder.calls.append(url)
+            if state["missing"]:
+                return httpx.Response(404)
+            return httpx.Response(200, content=durable)
+        return recorder(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=handler)
+        first = fetch_universe(issuers, tmp_path, client=client)
+        state["missing"] = False
+        recorder.calls.clear()
+        second = fetch_universe_rechecking_absent(issuers, tmp_path, client=client)
+        second_calls = list(recorder.calls)
+        recorder.calls.clear()
+        third = fetch_universe(issuers, tmp_path, client=client)
+
+    assert first.issuers[0].headers_404 == [APPLE_HEADER_404]
+    assert second.ok
+    second_row = second.issuers[0]
+    assert second_row.headers_404 == []
+    assert second_row.headers_known_missing == 0
+    assert second_row.headers_fetched == 1
+    assert second_row.headers_cached == first.issuers[0].headers_fetched
+    assert missing_url in second_calls
+    cache = RawCache(tmp_path)
+    assert cache.latest_status("headers", APPLE_CIK, APPLE_HEADER_404) is CacheStatus.PRESENT
+    assert cache.latest("headers", APPLE_CIK, APPLE_HEADER_404) == durable
+    assert third.ok
+    third_row = third.issuers[0]
+    assert third_row.headers_known_missing == 0
+    assert third_row.headers_fetched == 0
+    assert third_row.headers_cached == first.issuers[0].headers_fetched + 1
+    assert missing_url not in recorder.calls
