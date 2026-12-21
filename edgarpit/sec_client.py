@@ -13,7 +13,9 @@ One synchronous :class:`httpx.Client` (decision A-2) is used with:
 
 Online mode requires a valid ``"Name email"`` User-Agent (decision A-3) which
 is validated before the first request; successful bodies are written to the
-raw cache when one is given.  Offline mode serves the same URLs from a
+raw cache when one is given, and a 404 is recorded there as an absent manifest
+row before :class:`SecNotFound` is raised (decision A-52). Offline mode serves
+the same URLs from a
 :class:`~edgarpit.rawcache.RawCache` directory (the fixture tree uses that
 layout uncompressed), never constructs a transport, needs no User-Agent and
 raises :class:`OfflineMiss` for a key that is not stored.
@@ -186,6 +188,22 @@ def header_url(cik: str, accession: str) -> str:
 def company_tickers_url() -> str:
     """URL of SEC's ticker-to-CIK mapping."""
     return f"{ARCHIVES_HOST}/files/company_tickers.json"
+
+
+def llm_url(base_url: str) -> str:
+    """URL of a Chat Completions endpoint for an LLM provider base URL.
+
+    ``base_url`` is the provider's ``LLM_BASE_URL`` setting (for example
+    ``https://llm.example/v1``); trailing slashes are removed and
+    ``/chat/completions`` is appended. Raises :class:`ValueError` when the value
+    is empty or not an ``http``/``https`` URL with a host; the message never
+    includes the value itself.
+    """
+    base = base_url.strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("LLM_BASE_URL must be an http or https URL with a host")
+    return f"{base}/chat/completions"
 
 
 def filing_index_url(cik: str, accession: str) -> str:
@@ -404,6 +422,7 @@ class SecClient:
                 '"Name email" with your contact address and do not retry.'
             )
         if response.status_code == 404:
+            self._write_absent(url)
             raise SecNotFound(f"SEC returned 404 for {url}")
         if response.status_code in RETRY_STATUSES:
             retry_after = _parse_retry_after(response.headers.get("Retry-After"))
@@ -440,6 +459,15 @@ class SecClient:
             url=url,
             http_status=response.status_code,
         )
+
+    def _write_absent(self, url: str) -> None:
+        """Record a 404 for ``url`` as an absent manifest row when caching."""
+        if self.cache is None:
+            return
+        endpoint, cik, key = classify(url)
+        if endpoint not in ENDPOINT_SUFFIX:
+            return
+        self.cache.write_absent(endpoint, cik, key, url, 404)
 
     def _offline_body(self, url: str) -> bytes:
         if self._offline is None:  # pragma: no cover - guarded by the caller

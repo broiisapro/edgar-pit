@@ -52,7 +52,7 @@ so the database remains a pure function of the cache (decision A-37).
 | `edgarpit/rawcache.py` | Raw cache layout, exclusive-create writes, manifest append, "latest per key" reader (compressed or plain); `python -m edgarpit.rawcache verify DIR`. |
 | `edgarpit/universe.py` | Load/validate `config/universe.csv` (and the large universe); `resolve` against `company_tickers.json`. |
 | `tools/build_universe_large.py` | Build `config/universe_large.csv` from SEC frames, companyconcept and submissions (decision A-36); see section 5. |
-| `edgarpit/schemas.py` | Pandera (Polars) schemas for `filings`, `facts_raw`, `events_8k` (staging) and `filings_text`, `fx_daily` (Phase 2 raw); the column lists are the staging contract. |
+| `edgarpit/schemas.py` | Pandera (Polars) schemas for `filings`, `facts_raw`, `events_8k` (staging) and `filings_text`, `fx_daily` (Phase 2 raw); the Phase 3 `GuidanceSchema` with `GUIDANCE_COLUMNS`/`GUIDANCE_DUCKDB_TYPES` (decision A-45); the column lists are the staging contract. |
 | `edgarpit/concepts.py` | Load `config/concept_map.yaml`; map `(taxonomy, concept)` → canonical field with rank. |
 | `edgarpit/ingest/submissions.py` | Submissions JSON (+ pages) → `filings`, `events_8k` DataFrames. |
 | `edgarpit/ingest/headers.py` | Parse `.hdr.sgml` → acceptance time (America/New_York → UTC), form, items, filing date. |
@@ -63,14 +63,23 @@ so the database remains a pure function of the cache (decision A-37).
 | `edgarpit/text/fetch.py` | `fetch-text` orchestration: select the 8-Ks carrying the requested items from a built database and cache their index page and documents (decisions A-30, A-37, A-40); never writes `raw.filings_text`. |
 | `edgarpit/text/ingest.py` | Cached filing index and documents → `raw.filings_text`. |
 | `edgarpit/fx/valet.py` | Bank of Canada Valet client (same limiter, retries and cache), `fetch_fx` (fetch the series into the cache only when it changed), and `parse_valet` → `raw.fx_daily` (decisions A-32, A-37). |
+| `edgarpit/llm/provider.py` | `LLMProvider`, `Message`, `LLMResponse`, `request_key`, `LLMProviderError`, `MissingRecordingError`: Chat Completions-compatible client with `recorded`/`record`/`live` modes over the `llm` raw-cache endpoint (decision A-46). |
+| `edgarpit/guidance/normalize.py` | `normalize_amount`, `parse_period`, `normalize_metric`, `PeriodRef`: shared amount/unit, fiscal-period and metric normaliser (decision A-47). |
+| `edgarpit/guidance/llm_extract.py` | `PROMPT_VERSION`, `DocContext`, `ExtractStats`, `build_messages`, `parse_response`, `extract_llm`: versioned prompt, strict parse and evidence guard (decision A-47). |
+| `edgarpit/guidance/regex_extract.py` | `REGEX_VERSION`, `extract_regex`: deterministic regex baseline over the same text and normaliser (decision A-47). |
+| `edgarpit/guidance/evaluate.py` | `GoldItem`, `GoldDoc`, `EvalReport`, `load_gold`, `match_items`, `score`: gold-set loading, matching and evaluation metrics (decisions A-48, A-49). |
+| `edgarpit/guidance/label.py` | `run_labeller`, `check_gold`: body of `edgarpit label` and `--check` (decision A-48). |
+| `edgarpit/guidance/run.py` | `ExtractRunReport`, `extract_guidance`: body of `edgarpit extract-guidance` (decisions A-46, A-50). |
+| `edgarpit/guidance/cli_query.py` | `run_guidance_query`: body of `edgarpit guidance` (decision A-50). |
+| `edgarpit/guidance/cli_eval.py` | `run_eval`: body of `edgarpit eval-guidance` (decision A-49). |
 | `edgarpit/load.py` | Validate DataFrames and load into `raw.*`; `build_from_raw(raw_dir, out_dir)` runs ingest (including cached text and FX) → load → dbt. |
 | `edgarpit/devdb.py` | Foundation helper: create `raw.*` tables from `tests/fixtures/staging/*.csv` (or empty) for dbt/query work before ingest exists. |
 | `edgarpit/ratios.py` | Python ratio rule (same-currency/unit guard) used by tests and query. |
-| `edgarpit/query.py` | `asof()`, `history()`, `events()`, `filing_text()`, `issuers()`, `fields()` over DuckDB. |
+| `edgarpit/query.py` | `asof()`, `history()`, `events()`, `filing_text()`, `issuers()`, `fields()` and Phase 3 `guidance()` over DuckDB. |
 | `edgarpit/qa.py` | Coverage, restatements, imputed timestamps, unmapped concepts, unit/currency anomalies, header-vs-API disagreements, Phase 2 coverage (text rows, FX conversions and unconverted reasons); non-zero exit on key violations. |
 | `edgarpit/export.py` | Deterministic Parquet + `manifest.json`; the Phase 2 tables ship when the database has them (section 9). |
 | `edgarpit/fetch.py` | Fetch orchestration for a universe (submissions, paginated pages, companyfacts, SGML headers); `incremental` skips unchanged issuers (decision A-34). |
-| `edgarpit/cli.py` | Typer app `edgarpit`: `universe resolve`, `fetch`, `fetch-text`, `build`, `fx`, `asof`, `qa`, `export` (section 12). |
+| `edgarpit/cli.py` | Typer app `edgarpit`: `universe resolve`, `fetch`, `fetch-text`, `build`, `fx`, `asof`, `qa`, `export` (section 12), and `label`, `extract-guidance`, `eval-guidance`, `guidance` (section 18). |
 | `transform/` | dbt-duckdb project. |
 | `api/main.py` | FastAPI over `query.py`: `/asof`, `/history`, `/events`, `/text`, `/health`. |
 | `explorer/app.py` | Streamlit + Altair over `query.py`. |
@@ -100,6 +109,7 @@ The submissions API's `acceptanceDateTime` is currently unreliable: as of Octobe
   fx/_/<series>/<fetched_at>.json.zst
   frames/_/<taxonomy>__<tag>__<unit>__<period>/<fetched_at>.json.zst
   companyconcept/<cik10>/<taxonomy>__<tag>/<fetched_at>.json.zst
+  llm/<cik10>/<accession>__<request-sha12>/<fetched_at>.json
   manifest.jsonl
 ```
 
@@ -111,6 +121,7 @@ The submissions API's `acceptanceDateTime` is currently unreliable: as of Octobe
 - `fx` keys are Bank of Canada Valet series ids (`FXUSDCAD`) in the global `_` slot, with `""` in the manifest's `cik`, like `company_tickers`. A series is stored whole, so the key does not depend on the date range requested.
 - `frames` documents are global XBRL snapshots from `/api/xbrl/frames/<taxonomy>/<tag>/<unit>/<period>.json`, keyed `<taxonomy>__<tag>__<unit>__<period>` in the global `_` slot with `""` in the manifest's `cik`. A frame is one calendar period, so it is an immutable snapshot.
 - `companyconcept` documents are one issuer's history of one tag from `/api/xbrl/companyconcept/CIK<cik10>/<taxonomy>/<tag>.json`, keyed `<taxonomy>__<tag>` under the issuer's CIK.
+- `llm` keys are `<accession>__<request-sha12>` under the issuer's CIK and store one recorded provider response as `.json` (decision A-46); the body holds only the assistant content, finish reason and token counts, never the model name, headers or key.
 - The fixture cache at `tests/fixtures/sec/raw` carries the 8-K text and `FXUSDCAD` roots and their manifest rows, so an offline build exercises text extraction and USD conversion end to end (decision A-44). `tests/fixtures/fx` keeps `IEXE0101` as research evidence only; it is never ingested.
 - All endpoints share the same rate limiter, User-Agent and retry policy (decisions A-2, A-3); the Bank of Canada requests go through the same client.
 
@@ -476,3 +487,246 @@ release that call these commands are described in
 - **FX before 2017-01-03 is not converted.** The Bank of Canada's `FXUSDCAD`
   series starts then; an earlier period end keeps `value_usd` null and
   `unconverted_reason='no_rate'` (decision A-39).
+
+## 13. Phase 3 — guidance records and the LLM provider (decisions A-45, A-46)
+
+Phase 3 extracts forward-looking numeric guidance from press releases (`EX-99.1`
+exhibits of 8-K filings carrying Item 2.02). Only press releases are in scope.
+Every guidance row is known at its filing's `acceptance_ts` and nothing else:
+`period_type`, `fiscal_year` and `fiscal_quarter` describe the period the
+guidance is about, never when it became public.
+
+### `raw.guidance` — one row per extracted guidance item (decision A-45)
+
+`GuidanceSchema` in `edgarpit/schemas.py` validates the frame; the schema is
+frozen here and joins `SCHEMAS`/`COLUMNS`/`DUCKDB_TYPES` together with
+`tests/fixtures/staging/guidance.csv` when the storage model is added. Until
+then `GUIDANCE_COLUMNS` and `GUIDANCE_DUCKDB_TYPES` live next to it with the
+same order and DuckDB types.
+
+| column | type | notes |
+|---|---|---|
+| cik | VARCHAR(10) | zero-padded issuer CIK |
+| accession | VARCHAR | `NNNNNNNNNN-YY-NNNNNN` |
+| document | VARCHAR | the `EX-99.1` file name (e.g. `a8kexhibit991.htm`) |
+| acceptance_ts | TIMESTAMPTZ | copied from `raw.filings`; the only thing that decides when guidance is known |
+| ts_imputed | BOOLEAN | copied from `raw.filings` |
+| source | VARCHAR | `llm` \| `regex` |
+| extractor_version | VARCHAR | prompt or pattern-set version, e.g. `prompt-v1`, `regex-v1` |
+| item_no | INTEGER | 1-based order within the document for that source |
+| metric | VARCHAR | `revenue`, `eps_diluted`, `eps_adjusted`, `gross_margin`, `operating_margin`, `operating_income`, `net_income`, `ebitda_adjusted`, `capex`, `free_cash_flow`, `other` |
+| metric_text | VARCHAR | the document's own label, verbatim |
+| basis | VARCHAR | `gaap` \| `non_gaap` \| `unspecified` |
+| period_type | VARCHAR | `FY` \| `Q` |
+| fiscal_year | INTEGER | fiscal year in the issuer's calendar (year in which it ends) |
+| fiscal_quarter | INTEGER NULL | 1-4 for a quarter; null exactly when `period_type = 'FY'` |
+| low | DOUBLE NULL | lower bound in whole units, or percent points (42.5 = 42.5 %); null for an open end |
+| high | DOUBLE NULL | upper bound; a point estimate has `low = high`; null for an open end |
+| qualifier | VARCHAR | `range` \| `point` \| `approximately` \| `at_least` \| `at_most` |
+| unit | VARCHAR | `USD` \| `CAD` \| `USD/shares` \| `CAD/shares` \| `percent` |
+| currency | VARCHAR NULL | `USD` \| `CAD`; null exactly when `unit = 'percent'` |
+| evidence | VARCHAR | verbatim sentence from the cleaned text, 1-500 characters, a substring of it |
+
+Unique key: `(accession, document, source, item_no)`. Schema checks enforce the
+enums, `item_no >= 1`, `fiscal_quarter` 1-4 and null exactly for `FY`,
+`low <= high` whenever both bounds are present, `currency` null exactly for
+`percent`, `evidence` length 1-500 and the unique key. Amounts are whole units
+(never thousands or millions); percentages are percent points.
+
+### `main.guidance_pit` — `raw.guidance` plus `ticker`
+
+The dbt model is `raw.guidance` with `ticker` attached from `raw.universe` (one
+`VARCHAR NULL` column, left join on `cik`), same rows and key as `raw.guidance`;
+a CIK outside the universe keeps a null ticker. The storage model adds it to
+`transform/` and the read surface exposes it.
+
+### LLM provider and recorded-response rule (decision A-46)
+
+`edgarpit/llm/provider.py` freezes `Message(role, content)`,
+`LLMResponse(content, finish_reason, prompt_tokens, completion_tokens)`,
+`ProviderMode = Literal["recorded", "record", "live"]`, `LLMProvider`,
+`request_key`, `LLMProviderError` and `MissingRecordingError`.
+
+- **Settings from the environment only:** `LLM_BASE_URL`, `LLM_MODEL`,
+  `LLM_API_KEY` (a `SecretStr`; never logged, never stored, never in a
+  representation) and the optional `LLM_EXTRA_HEADERS` (a JSON object of header
+  names to values). `.env.example` carries placeholders only
+  (`LLM_MODEL=<model-id>`).
+- **Request key:** `<accession>__<request-sha12>`, where the 12 lowercase hex
+  characters are the beginning of the SHA-256 of the canonical request JSON
+  (sorted keys) covering the messages, temperature and `extractor_version`, and
+  **not** the model id. The same request therefore maps to the same cached
+  response whatever model id is configured.
+- **Raw cache:** the `llm` endpoint stores responses at
+  `raw/llm/<cik10>/<accession>__<request-sha12>/<fetched_at>.json.zst` (plain in
+  fixtures) with ordinary manifest rows and `verify` coverage. The stored body
+  keeps only `content`, `finish_reason`, `prompt_tokens` and
+  `completion_tokens`: never the model name, response headers or key.
+- **Modes:** `recorded` (default; reads the latest cached body for the key and
+  raises `MissingRecordingError` naming the key when absent), `record` and
+  `live` (POST `{LLM_BASE_URL}/chat/completions` with the bearer key, JSON
+  response format, model, messages, temperature 0 and max tokens; at most 1
+  request per second through the repository limiter with tenacity retries on
+  429, 5xx and timeouts, never retrying other 4xx). A cached response is reused
+  in every mode, so a request is never paid for twice. Missing live settings
+  raise `LLMProviderError` naming the missing variable and never its value; a
+  non-JSON body or empty choice raises too.
+- **Build stays a function of the raw cache (A-37):** `build` derives
+  `raw.guidance` source `llm` rows from cached responses whose key matches the
+  current `PROMPT_VERSION`, and source `regex` rows from the deterministic
+  baseline over `main.filings_text` (decision A-47). Recorded responses for the
+  evaluation set live in `tests/fixtures/guidance/raw/` (`llm/**` plus its
+  manifest); responses for the three fixture issuers' press releases live in
+  `tests/fixtures/sec/raw/llm/**`, so the offline build exercises the LLM path
+  without a key.
+
+## 14. Extraction and normaliser rules (decision A-47)
+
+- **Prompt:** `edgarpit/guidance/prompts/prompt-v1.md` carries the instructions
+  and JSON output schema for A-45 items with short worked examples written from
+  scratch and no model or vendor names. `PROMPT_VERSION = "prompt-v1"` names the
+  versioned prompt; later tuned versions add files and bump the constant.
+- **Message selection:** `build_messages(text)` returns the system message
+  (instructions/schema) plus one user message with the cleaned text passages,
+  guidance-bearing sentences first (sentences with outlook/guidance/expects/
+  anticipates/forecast/range wording and a number) and the rest after, capped
+  at about 12 000 characters (near 3 000 input tokens).
+- **`parse_response(content, text, ctx)`:** accepts strict JSON (or a JSON
+  object in a Markdown code fence), validates every item against the A-45 JSON
+  schema, normalises amounts, units, periods and metrics through
+  `edgarpit/guidance/normalize.py`, drops and counts schema/normalisation
+  failures (`dropped_invalid`), and drops and counts any item whose `evidence`
+  is not a substring of the cleaned `text` ignoring whitespace
+  (`dropped_no_evidence`) — the hallucination guard. Kept items are numbered
+  1..n in document order in `item_no`. It returns a Polars frame valid under
+  `GuidanceSchema` with `source="llm"` and `extractor_version=PROMPT_VERSION`,
+  plus `ExtractStats(items, dropped_no_evidence, dropped_invalid)`. `DocContext`
+  carries `cik`, `accession`, `document`, `acceptance_ts`, `ts_imputed`,
+  `fiscal_year_end_month` and `document_date`.
+- **`extract_llm(text, ctx, provider)`:** exactly one provider call per
+  document (`build_messages` → `provider.complete(...,
+  extractor_version=PROMPT_VERSION)` → `parse_response`).
+- **Regex baseline:** `REGEX_VERSION = "regex-v1"`; `extract_regex(text, ctx)`
+  is deterministic over the same cleaned text and normaliser, produces a frame
+  valid under `GuidanceSchema` with `source="regex"` and
+  `extractor_version=REGEX_VERSION`, and `item_no` numbered in document order.
+- **Normaliser (shared):**
+  - `normalize_amount(value, scale, unit_hint) -> (amount, unit, currency)`:
+    handles thousands/millions/billions, `k`, `M`, `B`, `bn`, `mm`, commas,
+    unicode minus and parentheses as negative; per-share amounts keep
+    `USD/shares`/`CAD/shares`; percentages become percent points with unit
+    `percent` and currency null; currency comes from `$`/`US$`/`C$`/`CAD`/`USD`
+    or the hint; an unknown scale, unit or currency raises `ValueError`.
+  - `parse_period(text, fiscal_year_end_month, document_date) -> PeriodRef |
+    None`: parses fiscal-year, quarter and relative wording in the issuer's
+    fiscal calendar. A fiscal year is numbered by the calendar year in which it
+    ends (Apple's year ending September 2026 is FY2026; a December filer's
+    FY2026 ends in December 2026; an October filer's FY2026 ends in October
+    2026) and Q1 is the first quarter of that fiscal year. `next quarter` is
+    resolved from `document_date` and `fiscal_year_end_month`; the second half
+    returns `None` because half-year guidance is outside the A-45 shape.
+  - `normalize_metric(label) -> (metric, basis)`: a documented synonym table
+    maps labels to the A-45 metric enum and basis (net sales/revenues/total
+    revenue → `revenue`; adjusted or non-GAAP EPS → `eps_adjusted`/`non_gaap`;
+    diluted or GAAP EPS → `eps_diluted`/`gaap`; gross margin, operating margin,
+    operating income, net income, adjusted EBITDA, capital expenditures and
+    free cash flow to their enum values; unknown labels → `other` with
+    `unspecified`).
+
+## 15. Gold set and labelling (decision A-48)
+
+The gold set is 160 press releases sampled deterministically (seed `20261221`)
+from the live build's `EX-99.1` documents of Item 2.02 filings accepted
+2014-06-01 or later: at most two per issuer, spread over years, every Canadian
+issuer that files 8-Ks included, and split by issuer into `dev` (about 30 %) and
+`test` (about 70 %) so no issuer is in both splits. Committed under
+`tests/fixtures/guidance/`:
+
+- `sample.csv` — `accession`, `document`, `cik`, `ticker`, `split`, plus the
+  sampling metadata (country, acceptance time, fiscal year-end month, document
+  date);
+- `docs/<accession>__<document>.txt` — the exact cleaned text that is labelled;
+- `gold.jsonl` (after labelling) — one JSON object per document with the
+  identifiers (`accession`, `document`, `cik`, `ticker`, `split`),
+  `has_guidance`, `items` in the A-45 content shape (no `source`,
+  `extractor_version` or `item_no`) and `notes`.
+
+`tests/doubles.py` models a row as `GuidanceRow` and builds validated
+`raw.guidance` / `main.guidance_pit` frames and a Phase 3 database with
+`guidance_frame()`, `main_guidance_pit_frame()` and `build_phase3_db()`.
+
+The owner labels with `edgarpit label` into the git-ignored
+`labels/gold.jsonl` of the main checkout; ≥ 150 labelled documents opens the
+human gate `labels`. The labeller walks unlabelled documents in sample order,
+shows highlighted candidate sentences first, pre-fills items from the
+normaliser, and writes each confirmed document immediately and atomically to
+the gold JSONL (temp file + rename), so a crash never loses finished work;
+`--check` validates a gold file and exits 1 on problems.
+
+## 16. Evaluation (decision A-49)
+
+- **Matching:** a predicted item matches a gold item when `(metric,
+  period_type, fiscal_year, fiscal_quarter)` agree; matching is one-to-one and
+  greedy by evidence token overlap with a deterministic tie-break. Pairs cover
+  unmatched predictions (spurious) and unmatched gold items (missed).
+- **Metrics:** per source: item precision, recall and F1; exact-match rate per
+  field over matched pairs (`low`/`high` within 0.5 % relative, null matches
+  only null, all other fields exact); document-level guidance-present
+  accuracy; bootstrap 95 % intervals over documents with 1,000 resamples and
+  seed 0; and a confusion summary of the most common error kinds.
+- **Split discipline:** prompt and pattern tuning use `dev` only; `edgarpit
+  eval-guidance --split test` refuses (exit 2) without `--final`, and the final
+  numbers are produced once. Output is `reports/guidance-eval.json` and
+  `docs/epic-09-evaluation.md`.
+- **Replay only:** `eval-guidance --source llm` replays recorded responses
+  from `--recorded` (the committed fixture root) and never makes a live call;
+  `--source regex` runs the deterministic baseline directly on `--docs`;
+  `--source both` does both.
+
+## 17. Read surface, release and QA (decision A-50)
+
+- **Python:** `query.guidance(identifier, asof_ts, *, metric=None,
+  source="llm", db=None)` returns for each `(metric, period_type, fiscal_year,
+  fiscal_quarter)` the latest rows with `acceptance_ts <= asof_ts` (ties broken
+  by accession then item_no) from `main.guidance_pit`, with the same
+  ticker/CIK resolution and timezone-aware timestamp rule as the other queries;
+  a database without `main.guidance_pit` raises `MissingTableError`.
+- **REST and explorer:** `GET /guidance` mirrors the query; the explorer shows
+  a guidance panel for the issuer at the chosen as-of and hides it when the
+  table is absent (a v1.x database keeps working).
+- **Export:** `guidance.parquet` is added to the release, and `explorer.duckdb`
+  carries `main.guidance_pit` with the other explorer tables.
+- **QA:** reports items by source, metric and year; evidence not found in the
+  cleaned text (must be zero), `low > high` key violations and unit/metric
+  inconsistencies.
+- **Live run:** the full-universe LLM run covers Item 2.02 press releases
+  accepted 2022-01-01 or later, capped at 3,000 requests, after the gold-set
+  run; a second run makes zero requests because every response is cached.
+
+## 18. Phase 3 command line
+
+```
+edgarpit label --sample PATH --gold PATH [--docs DIR] [--check]
+edgarpit extract-guidance --db PATH --data DIR --source llm|regex
+    [--mode recorded|record|live] [--since DATE] [--limit N]
+edgarpit eval-guidance --gold PATH --docs DIR --source llm|regex|both
+    [--split dev|test] [--final] [--recorded DIR] [--out DIR]
+edgarpit guidance --db PATH (--cik CIK | --ticker T) --asof TS
+    [--metric M] [--source llm|regex] [--json]
+```
+
+- `label` defaults `--docs` to `tests/fixtures/guidance/docs`; without
+  `--check` both `--sample` and `--gold` are required; `--check --gold PATH`
+  validates and counts an existing gold file.
+- `extract-guidance` defaults `--mode` to `recorded`.
+- `eval-guidance` defaults `--split` to `dev`; `--split test` without `--final`
+  is refused with exit 2.
+- `guidance` requires exactly one of `--cik` or `--ticker`, defaults
+  `--source` to `llm` and prints JSON with `--json`.
+
+Each command registration in `edgarpit/cli.py` is final and delegates to its
+module function (`label.run_labeller` / `label.check_gold`,
+`run.extract_guidance`, `cli_eval.run_eval`, `cli_query.run_guidance_query`);
+the module bodies are implemented separately, without changing the flags. A
+module function that is not implemented yet raises `NotImplementedError`, which
+the CLI maps to exit 2 with its one-line message.

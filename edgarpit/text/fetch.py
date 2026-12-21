@@ -6,10 +6,11 @@ document the page names for the text table — the primary 8-K/8-K/A document an
 each ``EX-99.1`` exhibit (decision A-40) — in the raw cache under ``--data``.
 Filing indexes and documents are immutable, so a key that is already cached is
 never requested again (decision A-30); a second run over the same cache makes
-no HTTP request for the keys it holds. An index page that answered 404 is not a
-cache entry — the raw cache stores response bodies, not absences — so those
-accessions are asked again on every run; the pre-2014 filings have no
-``-index-headers.html`` at all and account for almost all of them.
+no HTTP request for the keys it holds. A key that answered 404 has an absent
+cache row (decision A-52), so later runs skip it and count it as
+``known_missing`` instead of asking again; ``recheck_absent`` re-requests those
+keys, and a 200 supersedes the absent row. The pre-2014 filings have no
+``-index-headers.html`` at all and account for almost all of the absences.
 
 The fetch only fetches: ``raw.filings_text`` is built later by
 :func:`edgarpit.text.ingest.ingest_text` from the cache (decision A-37), which
@@ -26,7 +27,7 @@ from pathlib import Path
 import duckdb
 
 from edgarpit.config import Settings
-from edgarpit.rawcache import RawCache, document_key
+from edgarpit.rawcache import CacheStatus, RawCache, document_key
 from edgarpit.sec_client import SecClient, SecNotFound, document_url, filing_index_url
 from edgarpit.text import discover
 
@@ -44,8 +45,10 @@ class TextFetchReport:
     pages and documents stored this run; ``already_cached`` counts the index
     pages and documents that were not requested because the cache already held
     them; ``failed`` lists, in encounter order, the accession of a filing whose
-    index page answered 404 and the ``<accession>__<filename>`` key of a
-    document that did. Neither a failed index nor a failed document stops the
+    index page answered 404 this run and the ``<accession>__<filename>`` key of
+    a document that did, and ``known_missing`` counts the index pages and
+    documents skipped this run because their newest cache row is absent
+    (decision A-52). Neither a failed index nor a failed document stops the
     run.
     """
 
@@ -54,6 +57,7 @@ class TextFetchReport:
     documents_fetched: int
     already_cached: int
     failed: tuple[str, ...]
+    known_missing: int = 0
 
 
 def select_text_accessions(
@@ -115,6 +119,7 @@ def fetch_text_documents(
     *,
     limit: int | None = None,
     client: SecClient | None = None,
+    recheck_absent: bool = False,
 ) -> TextFetchReport:
     """Fetch the filing index and text documents of the selected 8-Ks.
 
@@ -131,14 +136,18 @@ def fetch_text_documents(
     and the cache's immutability rules (decision A-30). A cached index page is
     read from the cache and its documents checked from there, so a warm cache
     makes no request at all; neither an index page nor a document is ever
-    re-fetched.
+    re-fetched. A key whose newest cache row is absent (a recorded 404, decision
+    A-52) is skipped and counted in ``known_missing``; ``recheck_absent``
+    requests those keys again, storing a 200 over the absence or a fresh absent
+    row on a second 404.
 
     ``client`` must be constructed with ``cache=RawCache(data_dir)`` (the bytes
     are written by the client); when it is ``None`` one is built from
     :class:`edgarpit.config.Settings` over ``data_dir`` and closed before
     returning, which needs ``SEC_USER_AGENT`` only when a request is actually
     made. Returns a :class:`TextFetchReport`. A 404 on a filing index or a
-    document is recorded in ``failed`` and the run continues; every other
+    document is recorded in ``failed`` and the run continues (the client also
+    records it as an absent cache row); every other
     :class:`~edgarpit.sec_client.SecClientError` propagates, so a broken SEC
     response stops the run instead of leaving a silently partial cache. Raises
     :class:`ValueError` for a client without a cache and the errors of
@@ -160,10 +169,22 @@ def fetch_text_documents(
         indexes_fetched = 0
         documents_fetched = 0
         already_cached = 0
+        known_missing = 0
         failed: list[str] = []
         for cik, accession in selected:
-            cached_index = cache.latest("filing_index", cik, accession)
-            if cached_index is None:
+            status = cache.latest_status("filing_index", cik, accession)
+            if status is CacheStatus.ABSENT and not recheck_absent:
+                known_missing += 1
+                continue
+            cached_index = (
+                cache.latest("filing_index", cik, accession)
+                if status is CacheStatus.PRESENT
+                else None
+            )
+            if cached_index is not None:
+                index_text = cached_index.decode("utf-8", errors="replace")
+                already_cached += 1
+            else:
                 try:
                     index_text = client.get_text(filing_index_url(cik, accession))
                 except SecNotFound:
@@ -171,12 +192,13 @@ def fetch_text_documents(
                     LOGGER.warning("[%s] filing index not found: %s", cik, accession)
                     continue
                 indexes_fetched += 1
-            else:
-                index_text = cached_index.decode("utf-8", errors="replace")
-                already_cached += 1
             for ref in discover.exhibit_documents(index_text):
                 key = document_key(accession, ref.filename)
-                if cache.latest("documents", cik, key) is not None:
+                status = cache.latest_status("documents", cik, key)
+                if status is CacheStatus.ABSENT and not recheck_absent:
+                    known_missing += 1
+                    continue
+                if status is CacheStatus.PRESENT:
                     already_cached += 1
                     continue
                 try:
@@ -192,14 +214,16 @@ def fetch_text_documents(
             documents_fetched=documents_fetched,
             already_cached=already_cached,
             failed=tuple(failed),
+            known_missing=known_missing,
         )
         LOGGER.info(
             "fetch-text: %d filings, %d indexes and %d documents fetched, "
-            "%d already cached, %d failed",
+            "%d already cached, %d known missing, %d failed",
             report.filings,
             report.indexes_fetched,
             report.documents_fetched,
             report.already_cached,
+            report.known_missing,
             len(report.failed),
         )
         return report

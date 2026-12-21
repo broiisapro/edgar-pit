@@ -23,7 +23,7 @@ import pytest
 import respx
 
 from edgarpit.config import Settings
-from edgarpit.rawcache import RawCache, document_key
+from edgarpit.rawcache import CacheStatus, RawCache, document_key
 from edgarpit.schemas import duckdb_ddl
 from edgarpit.sec_client import SecClient, classify, document_url, filing_index_url
 from edgarpit.text import discover, fetch
@@ -422,11 +422,42 @@ def test_an_index_404_is_recorded_and_the_run_continues(
 
     assert report.filings == 3
     assert report.failed == (APPLE_Q3_2026,)
+    assert report.known_missing == 0
     assert report.indexes_fetched == 2
     assert report.documents_fetched == 4
     cache = RawCache(data)
+    assert cache.latest_status("filing_index", APPLE_CIK, APPLE_Q3_2026) is CacheStatus.ABSENT
     assert cache.latest("filing_index", APPLE_CIK, APPLE_Q3_2026) is None
     assert cache.latest("filing_index", SHOP_CIK, SHOP_Q2_2026) is not None
+
+
+def test_an_absent_index_is_skipped_on_the_next_run(tmp_path: Path, discover_double: None) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if APPLE_Q3_2026 in request.url.path:
+            return httpx.Response(404)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        first = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+        calls_after_first = route.call_count
+        second = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert calls_after_first == 7
+    assert first.failed == (APPLE_Q3_2026,)
+    assert first.known_missing == 0
+    assert second.failed == ()
+    assert second.known_missing == 1
+    assert second.indexes_fetched == 0
+    assert second.documents_fetched == 0
+    assert second.already_cached == 6
+    assert route.call_count == calls_after_first
 
 
 def test_a_document_404_is_recorded_and_the_filing_continues(
@@ -450,9 +481,133 @@ def test_a_document_404_is_recorded_and_the_filing_continues(
 
     assert report.filings == 3
     assert report.failed == (missing,)
+    assert report.known_missing == 0
     assert report.indexes_fetched == 3
     assert report.documents_fetched == 5
-    assert RawCache(data).latest("documents", APPLE_CIK, missing) is None
+    cache = RawCache(data)
+    assert cache.latest("documents", APPLE_CIK, missing) is None
+    assert cache.latest_status("documents", APPLE_CIK, missing) is CacheStatus.ABSENT
+
+
+def test_an_absent_document_is_skipped_on_the_next_run(
+    tmp_path: Path, discover_double: None
+) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+    missing = document_key(APPLE_Q3_2026, "a8-kex991q3202606272026.htm")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/a8-kex991q3202606272026.htm"):
+            return httpx.Response(404)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        first = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+        calls_after_first = route.call_count
+        second = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert calls_after_first == 9
+    assert first.failed == (missing,)
+    assert first.known_missing == 0
+    assert second.failed == ()
+    assert second.known_missing == 1
+    assert second.indexes_fetched == 0
+    assert second.documents_fetched == 0
+    assert second.already_cached == 8
+    assert route.call_count == calls_after_first
+
+
+def test_recheck_absent_requests_only_the_known_missing_keys(
+    tmp_path: Path, discover_double: None
+) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+    missing_filename = sorted(name for name, _path in documents_of(APPLE_CIK, APPLE_Q4_2025))[0]
+    missing_document = document_key(APPLE_Q4_2025, missing_filename)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if APPLE_Q3_2026 in request.url.path:
+            return httpx.Response(404)
+        if request.url.path.endswith(f"/{missing_filename}"):
+            return httpx.Response(404)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        first = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+        calls_after_first = route.call_count
+        second = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+        calls_after_second = route.call_count
+        third = fetch.fetch_text_documents(db, data, ["2.02"], client=client, recheck_absent=True)
+        rechecked_urls = {str(call.request.url) for call in route.calls[calls_after_second:]}
+
+    assert first.failed == (missing_document, APPLE_Q3_2026)
+    assert first.known_missing == 0
+    assert calls_after_first == 7
+    assert second.failed == ()
+    assert second.known_missing == 2
+    assert calls_after_second == calls_after_first
+    assert third.failed == (missing_document, APPLE_Q3_2026)
+    assert third.known_missing == 0
+    assert third.indexes_fetched == 0
+    assert third.documents_fetched == 0
+    assert route.call_count == calls_after_second + 2
+    assert rechecked_urls == {
+        document_url(APPLE_CIK, APPLE_Q4_2025, missing_filename),
+        filing_index_url(APPLE_CIK, APPLE_Q3_2026),
+    }
+
+
+def test_a_real_response_after_an_absent_row_wins(tmp_path: Path, discover_double: None) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+    gone = {"index": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if gone["index"] and APPLE_Q4_2025 in request.url.path:
+            return httpx.Response(404)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        first = fetch.fetch_text_documents(db, data, ["2.02"], limit=1, client=client)
+        assert (
+            RawCache(data).latest_status("filing_index", APPLE_CIK, APPLE_Q4_2025)
+            is CacheStatus.ABSENT
+        )
+        gone["index"] = False
+        second = fetch.fetch_text_documents(
+            db, data, ["2.02"], limit=1, client=client, recheck_absent=True
+        )
+        calls_after_second = route.call_count
+        third = fetch.fetch_text_documents(db, data, ["2.02"], limit=1, client=client)
+
+    cache = RawCache(data)
+    assert first.failed == (APPLE_Q4_2025,)
+    assert first.known_missing == 0
+    assert second.failed == ()
+    assert second.known_missing == 0
+    assert second.indexes_fetched == 1
+    assert second.documents_fetched == 2
+    assert cache.latest_status("filing_index", APPLE_CIK, APPLE_Q4_2025) is CacheStatus.PRESENT
+    assert (
+        cache.latest("filing_index", APPLE_CIK, APPLE_Q4_2025)
+        == index_rows()[(APPLE_CIK, APPLE_Q4_2025)].read_bytes()
+    )
+    assert third.failed == ()
+    assert third.known_missing == 0
+    assert third.already_cached == 3
+    assert route.call_count == calls_after_second
 
 
 def test_an_empty_selection_returns_without_building_a_client(tmp_path: Path) -> None:
@@ -492,9 +647,14 @@ def test_a_client_is_built_from_the_settings_when_none_is_given(
     assert cache.latest("filing_index", APPLE_CIK, APPLE_Q4_2025) is not None
 
 
-def test_the_report_is_frozen_and_carries_the_five_counts() -> None:
+def test_the_report_is_frozen_and_carries_the_six_counts() -> None:
     report = fetch.TextFetchReport(
-        filings=1, indexes_fetched=1, documents_fetched=2, already_cached=3, failed=("x",)
+        filings=1,
+        indexes_fetched=1,
+        documents_fetched=2,
+        already_cached=3,
+        failed=("x",),
+        known_missing=4,
     )
 
     assert [field.name for field in dataclasses.fields(fetch.TextFetchReport)] == [
@@ -503,7 +663,9 @@ def test_the_report_is_frozen_and_carries_the_five_counts() -> None:
         "documents_fetched",
         "already_cached",
         "failed",
+        "known_missing",
     ]
     assert report.failed == ("x",)
+    assert report.known_missing == 4
     with pytest.raises(AttributeError):
         report.filings = 2  # type: ignore[misc]  # frozen dataclass refuses assignment
