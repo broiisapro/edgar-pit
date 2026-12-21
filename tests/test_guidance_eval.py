@@ -13,7 +13,7 @@ import csv
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import polars as pl
 import pytest
@@ -954,9 +954,9 @@ def test_run_eval_validates_inputs_and_missing_documents(
     with pytest.raises(ValueError, match="recorded"):
         cli_eval.run_eval(gold, docs, source="llm", recorded=None)
     with pytest.raises(ValueError, match="source"):
-        cli_eval.run_eval(gold, docs, source="other")  # type: ignore[arg-type]
+        cli_eval.run_eval(gold, docs, source=cast(Any, "other"))
     with pytest.raises(ValueError, match="split"):
-        cli_eval.run_eval(gold, docs, source="regex", split="train")  # type: ignore[arg-type]
+        cli_eval.run_eval(gold, docs, source="regex", split=cast(Any, "train"))
     with pytest.raises(FileNotFoundError, match="recorded"):
         cli_eval.run_eval(gold, docs, source="llm", recorded=tmp_path / "no-such-recorded")
     with pytest.raises(FileNotFoundError, match="docs"):
