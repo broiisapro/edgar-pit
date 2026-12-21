@@ -3,8 +3,9 @@
 Commands::
 
     edgarpit universe resolve [--universe CSV] (--offline --fixtures DIR | --data DIR) [--write]
-    edgarpit fetch --universe CSV --out DIR [--incremental]
+    edgarpit fetch --universe CSV --out DIR [--incremental] [--recheck-absent]
     edgarpit fetch-text --db PATH --items ITEM [--items ITEM ...] [--limit N] [--data DIR]
+        [--recheck-absent]
     edgarpit fx --out DIR
     edgarpit build (--offline --fixtures DIR | --data DIR) --out DIR
     edgarpit asof --db PATH (--cik CIK | --ticker T) --field F --asof TS
@@ -42,7 +43,7 @@ import typer
 
 from edgarpit.config import ConfigError, Settings
 from edgarpit.export import export_release
-from edgarpit.fetch import FetchReport, fetch_universe
+from edgarpit.fetch import FetchReport, fetch_universe, fetch_universe_rechecking_absent
 from edgarpit.fx.valet import FxFetchReport, fetch_fx
 from edgarpit.guidance import cli_eval, cli_query
 from edgarpit.guidance import label as guidance_label
@@ -201,12 +202,22 @@ def fetch(
             help="probe each issuer with one submissions request and skip the unchanged ones",
         ),
     ] = False,
+    recheck_absent: Annotated[
+        bool,
+        typer.Option(
+            "--recheck-absent",
+            help="re-request headers the cache records as absent (404)",
+        ),
+    ] = False,
 ) -> None:
     """Fetch submissions, pages, companyfacts and SGML headers for the universe.
 
     One rate-limited client is used for the whole run; headers already in the
-    cache are never re-fetched. A header 404 is tolerated; any other final HTTP
-    error fails that issuer and the command exits 1.
+    cache are never re-fetched. A header 404 is tolerated and recorded as an
+    absent cache row (decision A-52); later runs skip known-missing headers
+    unless ``--recheck-absent`` is given, which calls
+    :func:`edgarpit.fetch.fetch_universe_rechecking_absent`. Any other final
+    HTTP error fails that issuer and the command exits 1.
 
     With ``--incremental`` each issuer costs one submissions request: an issuer
     whose newest accession and filing count are unchanged keeps its cached
@@ -226,7 +237,12 @@ def fetch(
         )
     try:
         with SecClient(Settings(), cache=RawCache(out)) as client:
-            report = fetch_universe(issuers, out, client=client, incremental=incremental)
+            if recheck_absent:
+                report = fetch_universe_rechecking_absent(
+                    issuers, out, client=client, incremental=incremental
+                )
+            else:
+                report = fetch_universe(issuers, out, client=client, incremental=incremental)
     except ConfigError as error:
         _fail(str(error), code=2)
     _print_fetch(report, out, incremental=incremental)
@@ -261,7 +277,8 @@ def _print_fetch(report: FetchReport, out: Path, *, incremental: bool) -> None:
         f"summary: {report.issuers_ok} issuers ok, {report.issuers_failed} failed; "
         f"{report.requests} requests; {report.elapsed_seconds:.1f}s; "
         f"headers {report.headers_fetched} fetched, {report.headers_cached} cached, "
-        f"{report.headers_not_found} not found"
+        f"{report.headers_not_found} not found this run, "
+        f"{report.headers_known_missing} known missing"
     )
     typer.echo(f"raw cache: {out}")
 
@@ -281,6 +298,13 @@ def fetch_text(
         Path,
         typer.Option("--data", help="raw-cache directory to fetch into (default ./data)"),
     ] = Path("data"),
+    recheck_absent: Annotated[
+        bool,
+        typer.Option(
+            "--recheck-absent",
+            help="re-request indexes and documents the cache records as absent (404)",
+        ),
+    ] = False,
 ) -> None:
     """Fetch filing indexes and 8-K documents for the filings carrying ``--items``.
 
@@ -289,15 +313,17 @@ def fetch_text(
     the number of filings. The filing index page and every in-scope document
     (the primary 8-K document and each ``EX-99.1`` exhibit) go into the raw
     cache under ``--data``; an already cached one is never requested again
-    (decisions A-30, A-37, A-40). Nothing is written to the database: the next
-    ``edgarpit build`` ingests the cached text.
+    (decisions A-30, A-37, A-40). A 404 is recorded as an absent row and skipped
+    on later runs (decision A-52) unless ``--recheck-absent`` is given. Nothing
+    is written to the database: the next ``edgarpit build`` ingests the cached
+    text.
 
     The client is built before the database is read, so a missing or malformed
     ``SEC_USER_AGENT`` exits 2 before any request, exactly like ``fetch``. A
     database without ``raw.events_8k`` exits 1 with the selection's message; a
-    404 on one index or document is printed as ``not found`` and the run
-    continues (exit 0), because the item is permanently absent rather than
-    transiently unavailable.
+    404 on one index or document is printed as ``not found`` (and counted as
+    failed this run) and the run continues (exit 0), because the item is
+    permanently absent rather than transiently unavailable.
     """
     if limit is not None and limit < 0:
         raise typer.BadParameter("--limit must be zero or positive")
@@ -307,7 +333,12 @@ def fetch_text(
         _fail(str(error), code=2)
     try:
         with client:
-            report = fetch_text_documents(db, data, items, limit=limit, client=client)
+            if recheck_absent:
+                report = fetch_text_documents(
+                    db, data, items, limit=limit, client=client, recheck_absent=True
+                )
+            else:
+                report = fetch_text_documents(db, data, items, limit=limit, client=client)
     except (SecClientError, ValueError) as error:
         _fail(str(error))
     except OSError as error:
@@ -316,14 +347,15 @@ def fetch_text(
 
 
 def _print_text_fetch(report: TextFetchReport, data: Path) -> None:
-    """Print the five counts of a text fetch and every key that answered 404."""
+    """Print the fetch counts and every key that answered 404 this run."""
     typer.echo(f"filings selected: {report.filings}")
     typer.echo(f"index pages fetched: {report.indexes_fetched}")
     typer.echo(f"documents fetched: {report.documents_fetched}")
     typer.echo(f"already cached: {report.already_cached}")
+    typer.echo(f"known missing: {report.known_missing}")
     for key in report.failed:
         typer.echo(f"  not found: {key}", err=True)
-    typer.echo(f"failed: {len(report.failed)}")
+    typer.echo(f"failed: {len(report.failed)} (not found this run)")
     typer.echo(f"raw cache: {data}")
 
 
