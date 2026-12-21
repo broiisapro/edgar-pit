@@ -12,6 +12,7 @@ Layout under ``root``::
     raw/fx/_/<series>/<fetched_at>.json.zst
     raw/frames/_/<taxonomy>__<tag>__<unit>__<period>/<fetched_at>.json.zst
     raw/companyconcept/<cik10>/<taxonomy>__<tag>/<fetched_at>.json.zst
+    raw/llm/<cik10>/<accession>__<request-sha12>/<fetched_at>.json.zst
     raw/manifest.jsonl
 
 ``<fetched_at>`` is UTC ``YYYYMMDDTHHMMSSffffffZ`` (microseconds).  Bodies are
@@ -29,7 +30,8 @@ ids (``FXUSDCAD``) and live in the global ``_`` slot, like ``company_tickers``.
 ``frames`` are global XBRL snapshots keyed
 ``<taxonomy>__<tag>__<unit>__<period>``; ``companyconcept`` documents are one
 tag of one issuer, keyed ``<taxonomy>__<tag>`` under the issuer's CIK (decision
-A-36).
+A-36). ``llm`` entries are recorded provider responses keyed
+``<accession>__<request-sha12>`` under the issuer's CIK (decision A-46).
 
 A known 404 is recorded as an *absent* manifest row (decision A-52): it
 carries ``absent: true``, ``key``, ``url``, ``endpoint``, ``cik``, ``fetched_at``
@@ -76,6 +78,7 @@ ENDPOINT_SUFFIX: dict[str, str | None] = {
     "fx": ".json",
     "frames": ".json",
     "companyconcept": ".json",
+    "llm": ".json",
 }
 
 # Separates the accession from the file name in a ``documents`` key.
