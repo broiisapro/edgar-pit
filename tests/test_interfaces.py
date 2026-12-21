@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from edgarpit import concepts, fetch, load, query, ratios, rawcache, sec_client
@@ -322,12 +323,16 @@ PHASE3_COMMANDS = {
 def test_phase3_commands_and_flags_are_registered() -> None:
     result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
+    commands = get_command(app).commands
     for command, flags in PHASE3_COMMANDS.items():
         assert command in result.stdout
+        assert command in commands
+        options = {
+            option for param in commands[command].params for option in getattr(param, "opts", ())
+        }
+        assert set(flags) <= options, command
         help_result = CliRunner().invoke(app, [command, "--help"])
         assert help_result.exit_code == 0, help_result.output
-        for flag in flags:
-            assert flag in help_result.stdout, (command, flag)
 
 
 def test_label_command_delegates_to_the_labeller(monkeypatch: pytest.MonkeyPatch) -> None:
