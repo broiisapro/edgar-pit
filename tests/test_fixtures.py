@@ -194,10 +194,13 @@ def test_fixture_tree_layout() -> None:
             "filing_index",
             "documents",
             "fx",
+            "llm",
         }
-        # SEC bytes are trimmed to keep the fixtures reviewable; the 8-K text
-        # and the Bank of Canada series are stored exactly as served.
-        assert row["trimmed"] is (row["endpoint"] not in {"filing_index", "documents", "fx"})
+        # SEC bytes are trimmed to keep the fixtures reviewable; the 8-K text,
+        # the Bank of Canada series and stored guidance responses are exact.
+        assert row["trimmed"] is (
+            row["endpoint"] not in {"filing_index", "documents", "fx", "llm"}
+        )
         if row["endpoint"] == "headers":
             assert parts[0:3] == ["raw", "headers", row["cik"]]
             assert ACCESSION_RE.fullmatch(parts[3])
@@ -280,6 +283,10 @@ def test_manifest_urls_are_real_sec_urls_for_the_cik() -> None:
         if row["endpoint"] == "fx":
             assert cik == ""
             assert url == "https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json"
+            continue
+        if row["endpoint"] == "llm":
+            assert parts[0:3] == ["raw", "llm", cik]
+            assert url == "https://llm.example/v1/chat/completions"
             continue
         assert re.fullmatch(r"\d{10}", cik)
         if row["endpoint"] == "submissions":

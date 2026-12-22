@@ -40,8 +40,8 @@ PROMPTS_DIR = Path(__file__).with_name("prompts")
 TEXT_CHAR_BUDGET = 12000
 
 #: Output-token cap requested from the provider for one document extraction.
-#: The chat endpoint spends part of this budget before emitting the JSON body;
-#: 8 192 leaves room for the item list without truncating the response.
+#: An endpoint may spend part of this budget before emitting the JSON body, so
+#: the cap is far above the size of the longest item list.
 MAX_OUTPUT_TOKENS = 16384
 
 _GUIDANCE_DTYPES: dict[str, Any] = {
@@ -104,14 +104,24 @@ _COMPACT_QUARTER_RE = re.compile(
     r"^(?:q\s*([1-4])|([1-4])\s*q)\s*['’]?(\d{2}|\d{4})$",
     re.IGNORECASE,
 )
+_MONTH_DATE = (
+    r"(?P<month>" + "|".join(_MONTH_NUMBERS) + r")\s+"
+    r"(?:(?P<day>\d{1,2}),?\s+)?(?P<year>(?:19|20)\d{2})"
+)
 _FISCAL_ENDING_RE = re.compile(
-    r"\bfiscal(?:\s+year)?\s+ending\b.*?\b((?:19|20)\d{2})\b",
+    rf"^(?:the\s+)?(?:full\s+)?fiscal(?:\s+year)?\s+(?:ending|ended)\s+{_MONTH_DATE}$",
     re.IGNORECASE,
 )
-_MONTH_YEAR_RE = re.compile(
-    r"\b(" + "|".join(_MONTH_NUMBERS) + r")\s+(?:\d{1,2},\s*)?((?:19|20)\d{2})\b",
+_QUARTER_ENDING_RE = re.compile(
+    r"^(?:the\s+)?(?:fiscal\s+)?(?:quarter|three\s+months|three-month\s+period)\s+"
+    rf"(?:ending|ended)\s+{_MONTH_DATE}$",
     re.IGNORECASE,
 )
+_MONTH_QUARTER_RE = re.compile(rf"^(?:the\s+)?{_MONTH_DATE}\s+quarter$", re.IGNORECASE)
+#: A 52/53-week period can end in the first days of the month after its nominal
+#: month end (a June quarter ending July 1), so such dates count as that month.
+_WEEK_CALENDAR_SPILL_DAYS = 7
+_BARE_DOLLAR_RE = re.compile(r"(?<![A-Za-z])\$")
 _BARE_YEAR_RE = re.compile(r"^((?:19|20)\d{2})$")
 _PLAN_YEAR_RE = re.compile(
     r"^((?:19|20)\d{2})\s+(?:operating\s+plan|plan|outlook|guidance|budget)$",
@@ -225,7 +235,7 @@ def build_messages(text: str) -> list[Message]:
     """Build the chat messages for one document's cleaned ``EX-99.1`` text.
 
     ``text`` is the cleaned press-release text as stored in ``raw.filings_text``.
-    Returns the system message (the ``prompt-v1`` instructions and JSON output
+    Returns the system message (the :data:`PROMPT_VERSION` instructions and JSON output
     schema) followed by one user message carrying the selected text passages,
     guidance-bearing sentences first and the rest after, capped at
     :data:`TEXT_CHAR_BUDGET` (12 000) characters.
@@ -329,6 +339,10 @@ def _normalize_bound(
         raise ValueError("empty amount")
     hint, force_per_share = _unit_hint(raw_unit, text)
     cleaned, scale = _split_scale(text)
+    if hint in ("CAD", "CAD/shares"):
+        # Canadian issuers write their own dollars as a bare "$"; the stated
+        # unit decides, while an explicit "US$" still contradicts it.
+        cleaned = _BARE_DOLLAR_RE.sub("C$", cleaned)
     amount, unit, currency = normalize_amount(cleaned, scale, hint)
     if force_per_share and unit in ("USD", "CAD"):
         unit = f"{unit}/shares"
@@ -337,43 +351,54 @@ def _normalize_bound(
     return (amount, unit, currency)
 
 
+def _period_end_month(match: re.Match[str]) -> tuple[int, int]:
+    """Return the ``(year, month)`` a matched period-end date belongs to.
+
+    A date in the first :data:`_WEEK_CALENDAR_SPILL_DAYS` days of a month
+    belongs to the previous month (52/53-week calendars).
+    """
+    month = _MONTH_NUMBERS[match.group("month").lower()]
+    year = int(match.group("year"))
+    day = match.group("day")
+    if day is None or int(day) > _WEEK_CALENDAR_SPILL_DAYS:
+        return (year, month)
+    return (year, month - 1) if month > 1 else (year - 1, 12)
+
+
 def _normalize_period_wording(wording: str, ctx: DocContext) -> str:
     """Convert common period spellings into the forms ``parse_period`` accepts.
 
     Handles compact quarters (``1Q24``, ``Q1'24``), fiscal years ending on a
-    date (``fiscal year ending June 30, 2019``), calendar month/year quarters
-    (``June 2017 quarter``, ``three months ending January 31, 2022``) mapped
-    into the issuer's fiscal calendar, bare years (``2024``) and plan years
-    (``2019 operating plan``). Multi-year or half-year wording is returned
-    unchanged so ``parse_period`` can reject it.
+    date (``fiscal year ending June 30, 2019``), quarters named by their last
+    month (``June 2017 quarter``, ``three months ending January 31, 2022``)
+    mapped into the issuer's fiscal calendar, bare years (``2024``) and plan
+    years (``2019 operating plan``). Each form must cover the whole wording:
+    anything longer, such as ``first quarter of the fiscal year ending June 30,
+    2019``, a multi-year or half-year period, or a quarter whose last month is
+    not a fiscal quarter end, is returned unchanged for ``parse_period`` to
+    resolve or reject.
     """
-    text = wording.strip()
+    text = " ".join(wording.split())
     compact = _COMPACT_QUARTER_RE.fullmatch(text)
     if compact is not None:
-        quarter = compact.group(1) or compact.group(2)
+        compact_quarter = compact.group(1) or compact.group(2)
         year_token = compact.group(3)
-        year = int(year_token) if len(year_token) == 4 else 2000 + int(year_token)
-        return f"Q{quarter} fiscal {year}"
-    ending = _FISCAL_ENDING_RE.search(text)
+        compact_year = int(year_token) if len(year_token) == 4 else 2000 + int(year_token)
+        return f"Q{compact_quarter} fiscal {compact_year}"
+    ending = _FISCAL_ENDING_RE.fullmatch(text)
     if ending is not None:
-        return f"fiscal {ending.group(1)}"
-    month_year = _MONTH_YEAR_RE.search(text)
-    lowered = text.lower()
-    if month_year is not None and (
-        "quarter" in lowered or "three months" in lowered or "three-month" in lowered
-    ):
-        month = _MONTH_NUMBERS[month_year.group(1).lower()]
-        year = int(month_year.group(2))
+        return f"fiscal {_period_end_month(ending)[0]}"
+    dated = _QUARTER_ENDING_RE.fullmatch(text) or _MONTH_QUARTER_RE.fullmatch(text)
+    if dated is not None:
+        year, month = _period_end_month(dated)
+        months_into_year = (month - ctx.fiscal_year_end_month - 1) % 12 + 1
+        if months_into_year % 3 != 0:
+            return text
         fiscal_year = year if month <= ctx.fiscal_year_end_month else year + 1
-        start_month = ctx.fiscal_year_end_month % 12 + 1
-        quarter = ((month - start_month) % 12) // 3 + 1
-        return f"Q{quarter} fiscal {fiscal_year}"
-    bare = _BARE_YEAR_RE.fullmatch(text)
-    if bare is not None:
-        return f"fiscal {bare.group(1)}"
-    plan = _PLAN_YEAR_RE.fullmatch(text)
-    if plan is not None:
-        return f"fiscal {plan.group(1)}"
+        return f"Q{months_into_year // 3} fiscal {fiscal_year}"
+    year_only = _BARE_YEAR_RE.fullmatch(text) or _PLAN_YEAR_RE.fullmatch(text)
+    if year_only is not None:
+        return f"fiscal {year_only.group(1)}"
     return text
 
 
