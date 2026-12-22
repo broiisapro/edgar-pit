@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any, cast
 
+import httpx
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -408,9 +413,13 @@ def test_parse_response_quarter_versus_full_year_periods() -> None:
         ("2024", 9, ("FY", 2024, None)),
         ("1Q24", 9, ("Q", 2024, 1)),
         ("Q1'24", 9, ("Q", 2024, 1)),
+        ("Q1\u201924", 9, ("Q", 2024, 1)),
         ("June 2017 quarter", 6, ("Q", 2017, 4)),
         ("Three Months Ending January 31, 2022", 7, ("Q", 2022, 2)),
         ("fiscal year ending June 30, 2019", 6, ("FY", 2019, None)),
+        ("first quarter of the fiscal year ending June 30, 2019", 6, ("Q", 2019, 1)),
+        ("quarter ending July 1, 2023", 6, ("Q", 2023, 4)),
+        ("fiscal year ended January 1, 2022", 12, ("FY", 2021, None)),
         ("2019 operating plan", 12, ("FY", 2019, None)),
         ("fiscal 2027", 9, ("FY", 2027, None)),
         ("Q1 fiscal 2027", 9, ("Q", 2027, 1)),
@@ -434,9 +443,20 @@ def test_parse_response_normalises_common_period_wording(
     assert (row["period_type"], row["fiscal_year"], row["fiscal_quarter"]) == expected
 
 
-def test_parse_response_rejects_a_multi_year_period_wording() -> None:
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "2022 & 2023",
+        "second half of the fiscal year ending June 30, 2019",
+        "three quarters ending September 2025",
+        "quarter ending August 2025",
+    ],
+)
+def test_parse_response_rejects_a_period_that_is_not_one_fiscal_quarter_or_year(
+    wording: str,
+) -> None:
     frame, stats = parse_response(
-        payload([base_item(period="2022 & 2023")]),
+        payload([base_item(period=wording)]),
         DOCUMENT_TEXT,
         context(),
     )
@@ -466,6 +486,23 @@ def test_parse_response_keeps_negative_decline_range_in_order() -> None:
     assert row["high"] == -9.0
     assert row["unit"] == "percent"
     assert row["currency"] is None
+
+
+def test_parse_response_reads_a_bare_dollar_sign_in_the_stated_canadian_unit() -> None:
+    item = base_item(low="$20.2 billion", high="$20.8 billion", unit="CAD")
+    frame, stats = parse_response(payload([item]), DOCUMENT_TEXT, context())
+
+    assert stats.items == 1, stats
+    row = frame.row(0, named=True)
+    assert (row["low"], row["high"]) == (20_200_000_000.0, 20_800_000_000.0)
+    assert (row["unit"], row["currency"]) == ("CAD", "CAD")
+
+
+def test_parse_response_rejects_us_dollars_with_a_canadian_unit() -> None:
+    item = base_item(low="US$20.2 billion", high="US$20.8 billion", unit="CAD")
+    _frame, stats = parse_response(payload([item]), DOCUMENT_TEXT, context())
+
+    assert stats == ExtractStats(items=0, dropped_no_evidence=0, dropped_invalid=1)
 
 
 def test_parse_response_accepts_structured_period_fields() -> None:
@@ -618,3 +655,134 @@ def test_extract_llm_propagates_provider_errors() -> None:
 
     with pytest.raises(RuntimeError, match="provider failed"):
         extract_llm(DOCUMENT_TEXT, context(), cast(LLMProvider, FailingProvider()))
+
+
+# --- tools/record_guidance.py ------------------------------------------------
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Import ``tools/record_guidance.py`` by path, without its request spacing."""
+    path = Path(__file__).resolve().parents[1] / "tools" / "record_guidance.py"
+    spec = importlib.util.spec_from_file_location("record_guidance", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "REQUEST_SPACING_SECONDS", 0.0)
+    return module
+
+
+def live_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_base_url="https://endpoint.invalid/v1",
+        llm_model="vendor/configured-model",
+        llm_api_key="secret-key",
+    )
+
+
+def completion(content: str, finish_reason: str = "stop") -> httpx.Response:
+    choice = {"message": {"content": content}, "finish_reason": finish_reason}
+    usage = {"prompt_tokens": 7, "completion_tokens": 3}
+    return httpx.Response(200, json={"choices": [choice], "usage": usage})
+
+
+def run_recorder(
+    recorder: ModuleType, root: Path, respond: Callable[[int], httpx.Response], **options: Any
+) -> tuple[Any, int]:
+    """Record three documents; ``respond`` maps the request number to a response."""
+    documents = [
+        recorder.Document(text=DOCUMENT_TEXT, ctx=context(accession=f"0000320193-25-00008{number}"))
+        for number in range(3)
+    ]
+    sent = 0
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        return respond(sent)
+
+    summary = recorder.record(
+        documents, root, live_settings(), transport=httpx.MockTransport(handle), **options
+    )
+    return summary, sent
+
+
+def test_recorder_rerun_only_requests_what_is_missing(recorder: ModuleType, tmp_path: Path) -> None:
+    first, sent = run_recorder(recorder, tmp_path, lambda _n: completion(payload()), limit=2)
+    assert (sent, first.recorded, first.missing) == (2, 2, 1)
+    assert (first.prompt_tokens, first.completion_tokens) == (14, 6)
+
+    second, sent = run_recorder(recorder, tmp_path, lambda _n: completion(payload()))
+    assert (sent, second.already_stored, second.recorded, second.missing) == (1, 2, 1, 0)
+
+    third, sent = run_recorder(recorder, tmp_path, lambda _n: completion(payload()))
+    assert (sent, third.requests, third.already_stored) == (0, 0, 3)
+    assert RawCache(tmp_path).verify().ok
+
+
+def test_recorder_stops_at_the_first_refusal_and_resumes(
+    recorder: ModuleType, tmp_path: Path
+) -> None:
+    summary, sent = run_recorder(
+        recorder,
+        tmp_path,
+        lambda number: completion(payload()) if number == 1 else httpx.Response(429),
+    )
+    assert (sent, summary.recorded, summary.missing, summary.refused) == (2, 1, 2, True)
+
+    resumed, sent = run_recorder(recorder, tmp_path, lambda _n: completion(payload()))
+    assert (sent, resumed.already_stored, resumed.missing) == (2, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        completion(payload(), finish_reason="length"),
+        completion("not JSON"),
+        completion(payload([base_item(metric_text="Configured-Model revenue")])),
+    ],
+    ids=["truncated", "malformed", "names-the-model"],
+)
+def test_recorder_never_stores_an_unusable_response(
+    recorder: ModuleType, tmp_path: Path, bad: httpx.Response
+) -> None:
+    summary, _sent = run_recorder(
+        recorder, tmp_path, lambda number: bad if number == 1 else completion(payload())
+    )
+    assert (summary.recorded, len(summary.failed), summary.missing) == (2, 1, 1)
+
+    _resumed, sent = run_recorder(recorder, tmp_path, lambda _n: completion(payload()))
+    assert sent == 1
+
+
+def test_recorder_does_not_retry_a_timed_out_request(recorder: ModuleType, tmp_path: Path) -> None:
+    def respond(_number: int) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    summary, sent = run_recorder(recorder, tmp_path, respond)
+    assert (sent, summary.recorded, len(summary.failed)) == (3, 0, 3)
+
+
+def test_recorder_commits_no_endpoint_detail(recorder: ModuleType, tmp_path: Path) -> None:
+    run_recorder(recorder, tmp_path, lambda _n: completion(payload()))
+    stored = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+    assert "endpoint.invalid" not in stored
+    assert "configured-model" not in stored
+    assert "secret-key" not in stored
+
+
+def test_committed_reference_recordings_are_complete_and_verified() -> None:
+    root = Path(__file__).parent / "fixtures" / "guidance"
+    cache = RawCache(root)
+    report = cache.verify()
+    assert report.ok, (report.missing[:5], report.mismatched[:5], report.unlisted[:5])
+    for row in cache.manifest_rows():
+        assert (row["endpoint"], row["url"]) == (
+            "llm",
+            "https://llm.example/v1/chat/completions",
+        )
+        body = json.loads((root / row["path"]).read_text(encoding="utf-8"))
+        assert set(body) == {"content", "finish_reason", "prompt_tokens", "completion_tokens"}
+        assert body["finish_reason"] == "stop", row["path"]
