@@ -9,18 +9,22 @@ Two database modes:
 - **Local.** ``EDGARPIT_DB`` (or the settings default) names a built database.
   Provenance is read from ``build-info.json`` or ``manifest.json`` beside it
   when one is present.
-- **Released.** When that file is missing and ``EDGARPIT_DB_URL`` is set, the
-  released database is downloaded once, streamed to a cache file (at most
-  500 MB) and verified against ``EDGARPIT_DB_SHA256`` when that is set. The
-  result is cached across reruns and sessions with ``st.cache_resource`` and
-  opened read-only, so the page works on Streamlit Community Cloud without a
-  local build. The sibling ``manifest.json`` supplies the build provenance.
+- **Released.** When that file is missing and ``EDGARPIT_EXPLORER_DB_URL`` (or,
+  as a fallback, ``EDGARPIT_DB_URL``) is set, the released database is
+  downloaded once, streamed to a cache file (at most 500 MB) and verified
+  against ``EDGARPIT_DB_SHA256`` when that is set. The result is cached across
+  reruns and sessions with ``st.cache_resource`` and opened read-only, so the
+  page works on Streamlit Community Cloud without a local build. The sibling
+  ``manifest.json`` supplies the build provenance.
 
-The release publishes these assets:
+The release publishes these assets (decisions A-51):
 
-- ``edgarpit.duckdb`` — the build database this page reads;
-- ``manifest.json`` — build timestamp, SEC fetch range and the SHA-256 and
-  schema of every released file;
+- ``explorer.duckdb`` — the slim materialised database the hosted explorer
+  reads, served through ``EDGARPIT_EXPLORER_DB_URL``;
+- ``edgarpit.duckdb`` — the full build database, also accepted by
+  ``EDGARPIT_EXPLORER_DB_URL`` or ``EDGARPIT_DB_URL``;
+- ``manifest.json`` — build timestamp, SEC fetch range, the SHA-256 and
+  schema of every released file and the explorer database digest;
 - ``fundamentals_pit.parquet``, ``ratios_pit.parquet``, ``events_8k.parquet``,
   ``filings.parquet`` and ``facts_raw.parquet`` — the five released tables.
 
@@ -378,9 +382,11 @@ def resolve_database() -> tuple[DatabaseSource | None, str | None]:
 
     Local mode wins: ``EDGARPIT_DB`` (else the settings default) when that file
     exists, with provenance from ``build-info.json`` or ``manifest.json``
-    beside it. Otherwise ``EDGARPIT_DB_URL`` selects the released database,
+    beside it. Otherwise ``EDGARPIT_EXPLORER_DB_URL`` selects the released slim
+    explorer database, falling back to ``EDGARPIT_DB_URL`` (the full database),
     which is downloaded and checksum-verified when ``EDGARPIT_DB_SHA256`` is
-    set. The returned message is ready to show on the page.
+    set and cached by URL and digest. The returned message is ready to show on
+    the page.
     """
     configured = os.environ.get("EDGARPIT_DB")
     db_path = Path(configured) if configured else Settings().edgarpit_db
@@ -389,12 +395,16 @@ def resolve_database() -> tuple[DatabaseSource | None, str | None]:
             DatabaseSource(path=db_path, info=local_release_info(db_path), downloaded=False),
             None,
         )
-    url = os.environ.get("EDGARPIT_DB_URL", "").strip()
+    url = (
+        os.environ.get("EDGARPIT_EXPLORER_DB_URL", "").strip()
+        or os.environ.get("EDGARPIT_DB_URL", "").strip()
+    )
     if not url:
         return None, (
             f"No database at {db_path}. Set EDGARPIT_DB to a built database, set "
-            "EDGARPIT_DB_URL to the released edgarpit.duckdb asset, or create one with "
-            "`uv run python -m edgarpit.devdb --out <dir>` and the dbt models."
+            "EDGARPIT_EXPLORER_DB_URL (or EDGARPIT_DB_URL) to the released explorer.duckdb "
+            "asset, or create one with `uv run python -m edgarpit.devdb --out <dir>` and the "
+            "dbt models."
         )
     try:
         parts = urlsplit(url)
@@ -402,11 +412,15 @@ def resolve_database() -> tuple[DatabaseSource | None, str | None]:
     except ValueError:
         is_http = False
     if not is_http:
-        return None, f"EDGARPIT_DB_URL must be an http(s) URL; got {url!r}."
+        return None, (
+            f"EDGARPIT_EXPLORER_DB_URL / EDGARPIT_DB_URL must be an http(s) URL; got {url!r}."
+        )
     try:
         httpx.URL(url)
     except (httpx.InvalidURL, ValueError) as exc:
-        return None, f"EDGARPIT_DB_URL is not a valid URL ({exc}); got {url!r}."
+        return None, (
+            f"EDGARPIT_EXPLORER_DB_URL / EDGARPIT_DB_URL is not a valid URL ({exc}); got {url!r}."
+        )
     sha256 = os.environ.get("EDGARPIT_DB_SHA256", "").strip() or None
     if sha256 is not None and not _SHA256_RE.fullmatch(sha256):
         return None, (

@@ -494,14 +494,17 @@ def test_release_assembles_every_documented_asset() -> None:
     assemble = step_named(RELEASE_PATH, "Assemble the release assets")["run"]
     # One glob copies whatever the exporter wrote; the exporter's table list
     # below is what the notes must describe.
-    assert "cp release/*.parquet release/manifest.json assets/" in assemble
+    assert "cp release/*.parquet release/explorer.duckdb release/manifest.json assets/" in assemble
     for asset in (
         "edgarpit.duckdb",
+        "explorer.duckdb",
         "manifest.json",
         "build-info.json",
         "SHA256SUMS",
     ):
         assert asset in assemble
+    # The glob hashes both databases and the Parquet files.
+    assert "sha256sum -- *.duckdb *.parquet manifest.json build-info.json > SHA256SUMS" in assemble
     assert "sha256sum -c SHA256SUMS" in assemble
     assert 'TAG="data-$(date -u +%F)"' in assemble
 
@@ -517,7 +520,13 @@ def test_release_notes_list_every_exported_asset() -> None:
     assert len(tables) == 8
     for table in tables:
         assert f"- {table}.parquet - " in notes, table
-    for asset in ("edgarpit.duckdb", "manifest.json", "build-info.json", "SHA256SUMS"):
+    for asset in (
+        "edgarpit.duckdb",
+        "explorer.duckdb",
+        "manifest.json",
+        "build-info.json",
+        "SHA256SUMS",
+    ):
         assert f"- {asset} - " in notes, asset
     # No stale or invented Parquet name in the notes.
     mentioned = set(re.findall(r"\b([a-z][a-z0-9_]*)\.parquet\b", notes))
@@ -525,6 +534,9 @@ def test_release_notes_list_every_exported_asset() -> None:
     # A stranger must learn what the two Phase 2 additions mean, not just their names.
     assert "8-K text is split on the filing's own Item headings" in notes
     assert "USD values are converted with the latest Bank of Canada rate" in notes
+    # The slim explorer database is described, not just named.
+    assert "hosted explorer" in notes
+    assert "no raw staging tables" in notes
 
 
 def test_release_notes_explain_how_the_release_became_known() -> None:

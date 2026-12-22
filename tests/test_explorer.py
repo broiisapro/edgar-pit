@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import uuid
@@ -281,7 +282,7 @@ class ReleaseServer:
 
 @pytest.fixture(autouse=True)
 def _isolate_release_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("EDGARPIT_DB_URL", "EDGARPIT_DB_SHA256"):
+    for name in ("EDGARPIT_EXPLORER_DB_URL", "EDGARPIT_DB_URL", "EDGARPIT_DB_SHA256"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -330,10 +331,8 @@ def release_server(tmp_path: Path) -> ReleaseServer:
         server.server_close()
 
 
-@pytest.fixture
-def released_database(release_server: ReleaseServer, db_path: Path) -> ReleaseServer:
-    (release_server.root / "edgarpit.duckdb").write_bytes(db_path.read_bytes())
-    (release_server.root / "manifest.json").write_text(
+def _write_release_manifest(server: ReleaseServer) -> None:
+    (server.root / "manifest.json").write_text(
         json.dumps(
             {
                 "build_timestamp": "2026-10-20T12:00:00Z",
@@ -343,6 +342,21 @@ def released_database(release_server: ReleaseServer, db_path: Path) -> ReleaseSe
         ),
         encoding="utf-8",
     )
+
+
+@pytest.fixture
+def released_database(release_server: ReleaseServer, db_path: Path) -> ReleaseServer:
+    (release_server.root / "edgarpit.duckdb").write_bytes(db_path.read_bytes())
+    _write_release_manifest(release_server)
+    return release_server
+
+
+@pytest.fixture
+def released_explorer_database(release_server: ReleaseServer, db_path: Path) -> ReleaseServer:
+    """Serve a valid explorer.duckdb and a deliberately unreadable full database."""
+    (release_server.root / "explorer.duckdb").write_bytes(db_path.read_bytes())
+    (release_server.root / "edgarpit.duckdb").write_bytes(b"full database asset")
+    _write_release_manifest(release_server)
     return release_server
 
 
@@ -383,6 +397,88 @@ def test_released_database_is_downloaded_rendered_and_cached(
     assert not at.exception
     assert released_database.hits["edgarpit.duckdb"] == 1
     assert released_database.hits["manifest.json"] == 1
+
+
+def test_explorer_database_url_is_downloaded_checksum_verified_and_preferred(
+    released_explorer_database: ReleaseServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    explorer_url = release_url(released_explorer_database, "explorer.duckdb")
+    full_url = release_url(released_explorer_database, "edgarpit.duckdb")
+    digest = hashlib.sha256(
+        (released_explorer_database.root / "explorer.duckdb").read_bytes()
+    ).hexdigest()
+    monkeypatch.setenv("EDGARPIT_DB", str(tmp_path / "missing.duckdb"))
+    monkeypatch.setenv("EDGARPIT_EXPLORER_DB_URL", explorer_url)
+    monkeypatch.setenv("EDGARPIT_DB_URL", full_url)
+    monkeypatch.setenv("EDGARPIT_DB_SHA256", digest)
+
+    at = run_app()
+
+    assert not at.exception
+    assert at.get("vega_lite_chart")
+    captions = [caption.value for caption in at.caption]
+    assert any(
+        "SEC fetch range: 2026-10-17 04:02 UTC to 2026-10-17 04:03 UTC" in text for text in captions
+    )
+    at.sidebar.selectbox(key="field").set_value("revenue")
+    at.run()
+    assert not at.exception
+    assert released_explorer_database.hits["explorer.duckdb"] == 1
+    assert released_explorer_database.hits["edgarpit.duckdb"] == 0
+
+
+def test_explorer_database_url_falls_back_to_the_full_database_url(
+    released_database: ReleaseServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EDGARPIT_DB", str(tmp_path / "missing.duckdb"))
+    monkeypatch.setenv("EDGARPIT_EXPLORER_DB_URL", "   ")
+    monkeypatch.setenv("EDGARPIT_DB_URL", release_url(released_database))
+
+    at = run_app()
+
+    assert not at.exception
+    assert at.get("vega_lite_chart")
+    assert released_database.hits["edgarpit.duckdb"] == 1
+    assert released_database.hits["explorer.duckdb"] == 0
+
+
+def test_explorer_database_url_is_checksum_verified(
+    released_explorer_database: ReleaseServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EDGARPIT_DB", str(tmp_path / "missing.duckdb"))
+    monkeypatch.setenv(
+        "EDGARPIT_EXPLORER_DB_URL", release_url(released_explorer_database, "explorer.duckdb")
+    )
+    monkeypatch.setenv("EDGARPIT_DB_SHA256", "0" * 64)
+
+    at = run_app()
+
+    assert not at.exception
+    errors = [error.value for error in at.error]
+    assert any("EDGARPIT_DB_SHA256" in message for message in errors)
+    assert not at.get("vega_lite_chart")
+
+
+def test_explorer_database_without_phase2_tables_still_works(
+    release_server: ReleaseServer, db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v1.0.0 explorer database has no USD or 8-K text models; the page renders."""
+    (release_server.root / "explorer.duckdb").write_bytes(db_path.read_bytes())
+    _write_release_manifest(release_server)
+    monkeypatch.setenv("EDGARPIT_DB", str(tmp_path / "missing.duckdb"))
+    monkeypatch.setenv("EDGARPIT_EXPLORER_DB_URL", release_url(release_server, "explorer.duckdb"))
+
+    at = run_app()
+
+    assert not at.exception
+    assert at.get("vega_lite_chart")
+    assert all(radio.label != "Values" for radio in at.sidebar.radio)
+    assert "8-K text" not in [subheader.value for subheader in at.subheader]
+    assert any(option.startswith("AAPL") for option in at.sidebar.selectbox(key="issuer").options)
+    at.sidebar.selectbox(key="field").set_value("revenue")
+    at.run()
+    assert not at.exception
+    assert versions_table(at)["status"].tolist() == ["version 1"]
 
 
 def test_local_database_wins_over_the_release_url(
