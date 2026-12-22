@@ -456,7 +456,7 @@ def test_build_from_raw_derives_both_sources_from_a_cache_and_the_stored_text(
             ),
         ]
         tickers = con.execute("select distinct ticker from main.guidance_pit").fetchall()
-        assert tickers == [("SHOP",), ("AAPL",)]
+        assert sorted(tickers) == [("AAPL",), ("SHOP",)]
         text_rows = con.execute(
             "select text from main.filings_text "
             "where accession = '0000320193-25-000077' and doc_type = 'EX-99.1'"
