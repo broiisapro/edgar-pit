@@ -38,6 +38,14 @@ raises. An ``asof_ts`` in ``main.fundamentals_pit_usd`` earlier than the
 acceptance time or the FX known time behind it is a point-in-time key violation
 and makes :attr:`QaReport.ok` false, like a duplicated contract key.
 
+The Phase 3 guidance section (decision A-50) covers ``main.guidance_pit``
+when the table exists: item counts by source, metric and fiscal year, evidence
+sentences not found in the cleaned ``EX-99.1`` text (must be zero), ``low > high``
+bound violations (key violations that make :attr:`QaReport.ok` false) and
+unit/metric inconsistencies (for example a margin in USD or EPS without a
+per-share unit), each capped detail list ordered deterministically. A database
+without guidance storage reports the section as "not built".
+
 Timestamps are UTC; the connection's session timezone is set to UTC (decision
 A-5). A missing table of the Phase 1 contract is a query error, not a report
 entry.
@@ -63,6 +71,7 @@ KEY_CHECKS: tuple[tuple[str, str], ...] = (
     ("raw.filings", "accession"),
     ("raw.filings_text", "accession, document, section, section_order"),
     ("raw.fx_daily", "series, rate_date"),
+    ("main.guidance_pit", "accession, document, source, item_no"),
 )
 
 _ANOMALY_LIMIT = 10
@@ -317,7 +326,13 @@ class ConflictingValue:
 
 @dataclass(frozen=True)
 class KeyViolation:
-    """Duplicate rows for a contract table's key."""
+    """Duplicate rows for a contract table's key, or a guidance bound violation.
+
+    For a duplicate-key check ``duplicates`` is the number of duplicated key
+    groups; for the guidance ``low > high`` check ``table`` is
+    ``main.guidance_pit``, ``key`` is ``low <= high`` and ``duplicates`` is the
+    number of violating rows.
+    """
 
     table: str
     key: str
@@ -474,6 +489,87 @@ class TextCoverage:
         return self.unsegmented_primaries / self.primary_documents
 
 
+@dataclass(frozen=True)
+class GuidanceCount:
+    """Number of ``main.guidance_pit`` items for one source, metric and fiscal year."""
+
+    source: str
+    metric: str
+    fiscal_year: int
+    count: int
+
+
+@dataclass(frozen=True)
+class GuidanceEvidenceIssue:
+    """A guidance row whose evidence sentence is not in the cleaned ``EX-99.1`` text."""
+
+    cik: str
+    ticker: str | None
+    accession: str
+    document: str
+    source: str
+    item_no: int
+    metric: str
+    evidence: str
+
+
+@dataclass(frozen=True)
+class GuidanceLowHighViolation:
+    """A guidance row whose lower bound is greater than its upper bound."""
+
+    cik: str
+    ticker: str | None
+    accession: str
+    document: str
+    source: str
+    item_no: int
+    metric: str
+    low: float
+    high: float
+
+
+@dataclass(frozen=True)
+class GuidanceUnitIssue:
+    """A guidance row whose unit is inconsistent with its metric enum."""
+
+    cik: str
+    ticker: str | None
+    accession: str
+    document: str
+    source: str
+    item_no: int
+    metric: str
+    unit: str
+    currency: str | None
+    expected: str
+
+
+@dataclass(frozen=True)
+class GuidanceCoverage:
+    """The ``main.guidance_pit`` section (decision A-50).
+
+    ``built`` is false when the database has no guidance table. ``counts``
+    groups items by source, metric and fiscal year; ``evidence_missing_count``
+    and ``evidence_missing`` count/list rows whose evidence is not a substring
+    of the stored ``EX-99.1`` document text (zero issues when no text table is
+    present to check against); ``low_high_violation_count`` and
+    ``low_high_violations`` count/list rows with ``low > high``; and
+    ``unit_metric_issue_count`` / ``unit_metric_issues`` count/list rows whose
+    unit does not match their metric family (EPS needs a per-share unit,
+    margins need ``percent`` and monetary metrics need ``USD`` or ``CAD``).
+    Detail lists are capped at ten rows each.
+    """
+
+    built: bool = False
+    counts: list[GuidanceCount] = field(default_factory=list)
+    evidence_missing_count: int = 0
+    evidence_missing: list[GuidanceEvidenceIssue] = field(default_factory=list)
+    low_high_violation_count: int = 0
+    low_high_violations: list[GuidanceLowHighViolation] = field(default_factory=list)
+    unit_metric_issue_count: int = 0
+    unit_metric_issues: list[GuidanceUnitIssue] = field(default_factory=list)
+
+
 @dataclass
 class QaReport:
     """Everything :func:`run_qa` found; ``ok`` is false on any key violation.
@@ -504,17 +600,23 @@ class QaReport:
     fx_coverage: FxCoverage = field(default_factory=FxCoverage)
     usd_conversion: UsdConversion = field(default_factory=UsdConversion)
     text_coverage: TextCoverage = field(default_factory=TextCoverage)
+    guidance_coverage: GuidanceCoverage = field(default_factory=GuidanceCoverage)
     key_violations: list[KeyViolation] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        """True when every contract key is unique and no ``asof_ts`` leak exists.
+        """True when every contract key is unique and no point-in-time leak exists.
 
-        Duplicated keys and ``main.fundamentals_pit_usd`` rows whose ``asof_ts``
-        precedes their acceptance time or FX known time both make a point-in-time
-        table unusable, so either is a non-zero exit.
+        Duplicated keys, guidance rows with ``low > high`` and
+        ``main.fundamentals_pit_usd`` rows whose ``asof_ts`` precedes their
+        acceptance time or FX known time make a point-in-time table unusable, so
+        any of them is a non-zero exit.
         """
-        return not self.key_violations and not self.usd_conversion.asof_violation_count
+        return (
+            not self.key_violations
+            and not self.usd_conversion.asof_violation_count
+            and not self.guidance_coverage.low_high_violation_count
+        )
 
 
 def _coverage(con: duckdb.DuckDBPyConnection) -> tuple[list[IssuerCoverage], int]:
@@ -1246,6 +1348,183 @@ def _text_coverage(con: duckdb.DuckDBPyConnection) -> TextCoverage:
     )
 
 
+def _guidance_coverage(con: duckdb.DuckDBPyConnection) -> GuidanceCoverage:
+    """Counts and contract checks for ``main.guidance_pit`` (decision A-50).
+
+    Evidence is verified against the stored document text joined in
+    ``section_order`` with a blank line, preferring ``main.filings_text`` and
+    falling back to ``raw.filings_text``; when neither table exists the
+    evidence check is skipped rather than flagging every row. ``low > high``
+    rows are reported as a key violation; unit/metric mismatches follow the
+    A-45 metric families.
+    """
+    if not _table_exists(con, "main", "guidance_pit"):
+        return GuidanceCoverage()
+    counts = [
+        GuidanceCount(
+            source=row[0],
+            metric=row[1],
+            fiscal_year=int(row[2]),
+            count=int(row[3]),
+        )
+        for row in con.execute(
+            """
+            SELECT source, metric, fiscal_year, count(*)
+            FROM main.guidance_pit
+            GROUP BY source, metric, fiscal_year
+            ORDER BY source, metric, fiscal_year
+            """
+        ).fetchall()
+    ]
+    low_high_violation_count = int(
+        _scalar(
+            con,
+            "SELECT count(*) FROM main.guidance_pit "
+            "WHERE low IS NOT NULL AND high IS NOT NULL AND low > high",
+        )
+    )
+    low_high_violations = [
+        GuidanceLowHighViolation(
+            cik=row[0],
+            ticker=row[1],
+            accession=row[2],
+            document=row[3],
+            source=row[4],
+            item_no=int(row[5]),
+            metric=row[6],
+            low=float(row[7]),
+            high=float(row[8]),
+        )
+        for row in con.execute(
+            f"""
+            SELECT cik, ticker, accession, document, source, item_no, metric, low, high
+            FROM main.guidance_pit
+            WHERE low IS NOT NULL AND high IS NOT NULL AND low > high
+            ORDER BY cik, accession, document, source, item_no
+            LIMIT {_ANOMALY_LIMIT}
+            """
+        ).fetchall()
+    ]
+
+    evidence_missing_count = 0
+    evidence_missing: list[GuidanceEvidenceIssue] = []
+    text_table = None
+    for schema, name in (("main", "filings_text"), ("raw", "filings_text")):
+        if _table_exists(con, schema, name):
+            text_table = f"{schema}.{name}"
+            break
+    if text_table is not None:
+        docs_cte = f"""
+            WITH docs AS (
+                SELECT accession, document,
+                       string_agg(text, chr(10) || chr(10) ORDER BY section_order, section)
+                           AS doc_text
+                FROM {text_table}
+                GROUP BY accession, document
+            )
+        """
+        evidence_missing_count = int(
+            _scalar(
+                con,
+                docs_cte
+                + """
+                SELECT count(*)
+                FROM main.guidance_pit AS guidance
+                LEFT JOIN docs
+                  ON docs.accession = guidance.accession
+                 AND docs.document = guidance.document
+                WHERE docs.doc_text IS NULL
+                   OR length(guidance.evidence) = 0
+                   OR strpos(docs.doc_text, guidance.evidence) = 0
+                """,
+            )
+        )
+        evidence_missing = [
+            GuidanceEvidenceIssue(
+                cik=row[0],
+                ticker=row[1],
+                accession=row[2],
+                document=row[3],
+                source=row[4],
+                item_no=int(row[5]),
+                metric=row[6],
+                evidence=row[7],
+            )
+            for row in con.execute(
+                docs_cte
+                + f"""
+                SELECT guidance.cik, guidance.ticker, guidance.accession,
+                       guidance.document, guidance.source, guidance.item_no,
+                       guidance.metric, guidance.evidence
+                FROM main.guidance_pit AS guidance
+                LEFT JOIN docs
+                  ON docs.accession = guidance.accession
+                 AND docs.document = guidance.document
+                WHERE docs.doc_text IS NULL
+                   OR length(guidance.evidence) = 0
+                   OR strpos(docs.doc_text, guidance.evidence) = 0
+                ORDER BY guidance.cik, guidance.accession, guidance.document,
+                         guidance.source, guidance.item_no
+                LIMIT {_ANOMALY_LIMIT}
+                """
+            ).fetchall()
+        ]
+
+    unit_condition = """
+        (metric IN ('eps_diluted', 'eps_adjusted')
+            AND unit NOT IN ('USD/shares', 'CAD/shares'))
+        OR (metric IN ('gross_margin', 'operating_margin') AND unit <> 'percent')
+        OR (metric IN (
+                'revenue', 'operating_income', 'net_income', 'ebitda_adjusted',
+                'capex', 'free_cash_flow'
+            ) AND unit NOT IN ('USD', 'CAD'))
+    """
+    expected_case = """
+        CASE
+            WHEN metric IN ('eps_diluted', 'eps_adjusted') THEN 'USD/shares or CAD/shares'
+            WHEN metric IN ('gross_margin', 'operating_margin') THEN 'percent'
+            ELSE 'USD or CAD'
+        END
+    """
+    unit_metric_issue_count = int(
+        _scalar(con, f"SELECT count(*) FROM main.guidance_pit WHERE {unit_condition}")
+    )
+    unit_metric_issues = [
+        GuidanceUnitIssue(
+            cik=row[0],
+            ticker=row[1],
+            accession=row[2],
+            document=row[3],
+            source=row[4],
+            item_no=int(row[5]),
+            metric=row[6],
+            unit=row[7],
+            currency=row[8],
+            expected=row[9],
+        )
+        for row in con.execute(
+            f"""
+            SELECT cik, ticker, accession, document, source, item_no, metric,
+                   unit, currency, {expected_case} AS expected
+            FROM main.guidance_pit
+            WHERE {unit_condition}
+            ORDER BY cik, accession, document, source, item_no
+            LIMIT {_ANOMALY_LIMIT}
+            """
+        ).fetchall()
+    ]
+    return GuidanceCoverage(
+        built=True,
+        counts=counts,
+        evidence_missing_count=evidence_missing_count,
+        evidence_missing=evidence_missing,
+        low_high_violation_count=low_high_violation_count,
+        low_high_violations=low_high_violations,
+        unit_metric_issue_count=unit_metric_issue_count,
+        unit_metric_issues=unit_metric_issues,
+    )
+
+
 def _key_violations(con: duckdb.DuckDBPyConnection) -> list[KeyViolation]:
     """Duplicate rows per contract key; tables a database predates are skipped."""
     violations: list[KeyViolation] = []
@@ -1294,6 +1573,16 @@ def run_qa(con: duckdb.DuckDBPyConnection) -> QaReport:
     fx_coverage = _fx_coverage(con)
     usd_conversion = _usd_conversion(con)
     text_coverage = _text_coverage(con)
+    guidance_coverage = _guidance_coverage(con)
+    key_violations = _key_violations(con)
+    if guidance_coverage.low_high_violation_count:
+        key_violations.append(
+            KeyViolation(
+                table="main.guidance_pit",
+                key="low <= high",
+                duplicates=guidance_coverage.low_high_violation_count,
+            )
+        )
     return QaReport(
         canonical_fields=canonical_fields,
         universe_issuers=universe_issuers,
@@ -1317,19 +1606,21 @@ def run_qa(con: duckdb.DuckDBPyConnection) -> QaReport:
         fx_coverage=fx_coverage,
         usd_conversion=usd_conversion,
         text_coverage=text_coverage,
-        key_violations=_key_violations(con),
+        guidance_coverage=guidance_coverage,
+        key_violations=key_violations,
     )
 
 
 def format_phase2(report: QaReport) -> list[str]:
-    """Render the Phase 2 QA sections as CLI output lines.
+    """Render the Phase 2 and Phase 3 QA sections as CLI output lines.
 
     ``report`` is a :class:`QaReport`; the returned strings follow the layout of
     the existing ``edgarpit qa`` output (a section title, then two-space
-    indented entries). A section whose table does not exist renders as
-    ``not built``; no query is made while formatting, so the function is pure.
-    Timestamps render as ISO-8601 UTC, dates as ISO-8601 and the unsegmented
-    share as a percentage.
+    indented entries). The sections are FX daily, USD conversion, 8-K text and
+    guidance; a section whose table does not exist renders as ``not built``; no
+    query is made while formatting, so the function is pure. Timestamps render
+    as ISO-8601 UTC, dates as ISO-8601 and the unsegmented share as a
+    percentage.
     """
     lines: list[str] = ["FX daily (raw.fx_daily)"]
     fx = report.fx_coverage
@@ -1426,4 +1717,46 @@ def format_phase2(report: QaReport) -> list[str]:
         )
         lines.append(f"  zero-length sections: {text.zero_length_sections}")
         lines.append(f"  duplicate sha256 across accessions: {text.duplicate_sha256_accessions}")
+
+    lines.append("Guidance (main.guidance_pit)")
+    guidance = report.guidance_coverage
+    if not guidance.built:
+        lines.append("  not built")
+    else:
+        if not guidance.counts:
+            lines.append("  no items")
+        for guidance_count in guidance.counts:
+            lines.append(
+                f"  {guidance_count.source} {guidance_count.metric} "
+                f"{guidance_count.fiscal_year}: {guidance_count.count}"
+            )
+        lines.append(
+            f"Evidence not found in cleaned text (must be zero): {guidance.evidence_missing_count}"
+        )
+        for evidence_issue in guidance.evidence_missing:
+            lines.append(
+                f"  {evidence_issue.cik} {evidence_issue.ticker or '-'} "
+                f"{evidence_issue.accession} {evidence_issue.document} "
+                f"{evidence_issue.source} #{evidence_issue.item_no} "
+                f"{evidence_issue.metric}: {evidence_issue.evidence}"
+            )
+        lines.append(f"Low > high violations (must be zero): {guidance.low_high_violation_count}")
+        for guidance_violation in guidance.low_high_violations:
+            lines.append(
+                f"  {guidance_violation.cik} {guidance_violation.ticker or '-'} "
+                f"{guidance_violation.accession} {guidance_violation.document} "
+                f"{guidance_violation.source} #{guidance_violation.item_no} "
+                f"{guidance_violation.metric}: low {guidance_violation.low} > "
+                f"high {guidance_violation.high}"
+            )
+        lines.append(
+            f"Unit/metric inconsistencies (must be zero): {guidance.unit_metric_issue_count}"
+        )
+        for unit_issue in guidance.unit_metric_issues:
+            lines.append(
+                f"  {unit_issue.cik} {unit_issue.ticker or '-'} {unit_issue.accession} "
+                f"{unit_issue.document} {unit_issue.source} #{unit_issue.item_no} "
+                f"{unit_issue.metric} unit {unit_issue.unit} "
+                f"(expected {unit_issue.expected})"
+            )
     return lines
