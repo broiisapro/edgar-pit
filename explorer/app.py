@@ -33,8 +33,10 @@ A database that also carries the Phase 2 models gets two more controls: a
 A-32) and an "8-K text" section listing the issuer's Item 2.02 filings with each
 stored section in an expander (``main.filings_text``, decisions A-31 and A-40).
 A USD version is marked known at the row's own ``asof_ts`` (decision A-41).
-The Phase 2 controls disappear when the tables are absent, so a 1.0.0 release
-renders unchanged.
+A database with ``main.guidance_pit`` gains a "Guidance" panel showing the
+latest forward-guidance items known at the chosen as-of, with their evidence and
+a link to the filing (decision A-50). The Phase 2 and Phase 3 controls
+disappear when their tables are absent, so a 1.0.x release renders unchanged.
 
 Run locally with ``streamlit run explorer/app.py``; the tests drive it
 headlessly with ``streamlit.testing.v1.AppTest``.
@@ -599,6 +601,38 @@ def text_overview_frame(filings: list[TextFiling]) -> pl.DataFrame:
     )
 
 
+def guidance_frame(rows: list[query.GuidanceResult]) -> pl.DataFrame:
+    """Build the guidance panel table for ``rows`` as a Polars frame.
+
+    Rows come from :func:`edgarpit.query.guidance`, already filtered to the
+    issuer and the chosen as-of and reduced to the latest item per
+    ``(metric, period_type, fiscal_year, fiscal_quarter)``. Columns:
+    ``metric``, ``metric_text``, ``basis``, ``period_type``, ``fiscal_year``,
+    ``fiscal_quarter``, ``low``, ``high``, ``unit``, ``qualifier``, ``source``,
+    ``evidence``, ``accepted`` (UTC, ``Z`` suffix), ``accession`` and ``filing``
+    (the EDGAR index URL).
+    """
+    return pl.DataFrame(
+        {
+            "metric": [row.metric for row in rows],
+            "metric_text": [row.metric_text for row in rows],
+            "basis": [row.basis for row in rows],
+            "period_type": [row.period_type for row in rows],
+            "fiscal_year": [row.fiscal_year for row in rows],
+            "fiscal_quarter": [row.fiscal_quarter for row in rows],
+            "low": [row.low for row in rows],
+            "high": [row.high for row in rows],
+            "unit": [row.unit for row in rows],
+            "qualifier": [row.qualifier for row in rows],
+            "source": [row.source for row in rows],
+            "evidence": [row.evidence for row in rows],
+            "accepted": [_iso_z(row.acceptance_ts) for row in rows],
+            "accession": [row.accession for row in rows],
+            "filing": [filing_url(row.cik, row.accession) for row in rows],
+        }
+    )
+
+
 def timeline_chart(frame: pl.DataFrame) -> alt.Chart:
     """Return the Altair timeline: one point per version at its ``period_end``.
 
@@ -673,6 +707,7 @@ def main() -> None:
 
     has_usd = table_exists(db_path, "main.fundamentals_pit_usd")
     has_text = table_exists(db_path, "main.filings_text")
+    has_guidance = table_exists(db_path, "main.guidance_pit")
 
     available_fields = query.fields(cik, db=db_path)
     field = (
@@ -699,6 +734,19 @@ def main() -> None:
     asof_date = st.sidebar.date_input("As of (UTC midnight)", value=date.today(), key="asof")
     asof = datetime(asof_date.year, asof_date.month, asof_date.day, tzinfo=UTC)
     st.sidebar.caption("Versions accepted after this instant are greyed out and marked not known.")
+    guidance_choices = ["all", "llm", "regex"]
+    guidance_choice = "all"
+    if has_guidance:
+        guidance_choice = st.sidebar.radio(
+            "Guidance source",
+            options=guidance_choices,
+            horizontal=True,
+            key="guidance_source",
+            help=(
+                "Which extractor's guidance rows to show: both sources (default), the LLM "
+                "source or the regex baseline."
+            ),
+        )
 
     st.subheader(f"{issuer} — {field if field is not None else 'no fields'}")
     if field is None:
@@ -776,6 +824,56 @@ def main() -> None:
                         f"({section.char_count} characters)"
                     ):
                         st.text(section.text)
+
+    if has_guidance:
+        st.subheader("Guidance")
+        if guidance_choice == "all":
+            guidance_rows = query.guidance(cik, asof, source="llm", db=db_path) + query.guidance(
+                cik, asof, source="regex", db=db_path
+            )
+            guidance_rows.sort(
+                key=lambda item: (
+                    item.metric,
+                    item.period_type,
+                    item.fiscal_year,
+                    item.fiscal_quarter or 0,
+                    item.source,
+                    item.acceptance_ts,
+                    item.accession,
+                    item.item_no,
+                )
+            )
+        else:
+            guidance_rows = query.guidance(cik, asof, source=guidance_choice, db=db_path)
+        if not guidance_rows:
+            if guidance_choice == "all":
+                st.info("This issuer has no guidance known at the as-of date.")
+            else:
+                st.info(f"This issuer has no {guidance_choice} guidance known at the as-of date.")
+        else:
+            st.caption(
+                "Latest guidance per metric and fiscal period known at the as-of date, "
+                "with the supporting sentence and a link to the filing."
+            )
+            st.dataframe(
+                guidance_frame(guidance_rows),
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "filing": st.column_config.LinkColumn(
+                        "filing", display_text=r"(\d{10}-\d{2}-\d{6})-index\.htm$"
+                    )
+                },
+            )
+            for guidance_row in guidance_rows:
+                period_label = f"{guidance_row.period_type} {guidance_row.fiscal_year}"
+                if guidance_row.period_type == "Q":
+                    period_label += f" Q{guidance_row.fiscal_quarter}"
+                st.markdown(
+                    f"**{guidance_row.metric} · {period_label}** · "
+                    f"[filing index]({filing_url(guidance_row.cik, guidance_row.accession)}) · "
+                    f"{guidance_row.evidence}"
+                )
 
 
 if __name__ == "__main__":
