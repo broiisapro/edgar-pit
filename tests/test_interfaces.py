@@ -298,7 +298,7 @@ def test_currency_is_part_of_the_usd_read_surface() -> None:
 
 
 def test_phase3_constants_and_exception_hierarchy() -> None:
-    assert llm_extract.PROMPT_VERSION == "prompt-v1"
+    assert llm_extract.PROMPT_VERSION == "prompt-v2"
     assert regex_extract.REGEX_VERSION == "regex-v4"
     assert provider.LLMProvider.request_key is provider.request_key
     assert issubclass(provider.MissingRecordingError, provider.LLMProviderError)

@@ -198,9 +198,7 @@ def test_fixture_tree_layout() -> None:
         }
         # SEC bytes are trimmed to keep the fixtures reviewable; the 8-K text,
         # the Bank of Canada series and stored guidance responses are exact.
-        assert row["trimmed"] is (
-            row["endpoint"] not in {"filing_index", "documents", "fx", "llm"}
-        )
+        assert row["trimmed"] is (row["endpoint"] not in {"filing_index", "documents", "fx", "llm"})
         if row["endpoint"] == "headers":
             assert parts[0:3] == ["raw", "headers", row["cik"]]
             assert ACCESSION_RE.fullmatch(parts[3])
@@ -673,7 +671,7 @@ def test_staging_guidance_rows_name_staged_filings_and_text() -> None:
         assert row["evidence"] in text, row
         assert 1 <= len(row["evidence"]) <= 500, row
         if row["source"] == "llm":
-            assert row["extractor_version"] == "prompt-v1", row
+            assert row["extractor_version"] == "prompt-v2", row
         else:
             assert row["extractor_version"] == "regex-v4", row
         if row["period_type"] == "FY":

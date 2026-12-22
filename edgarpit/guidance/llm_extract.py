@@ -101,7 +101,7 @@ _MONTH_NUMBERS = {
     "december": 12,
 }
 _COMPACT_QUARTER_RE = re.compile(
-    r"^(?:q\s*([1-4])|([1-4])\s*q)\s*['’]?(\d{2}|\d{4})$",
+    r"^(?:q\s*([1-4])|([1-4])\s*q)\s*['\u2019]?(\d{2}|\d{4})$",
     re.IGNORECASE,
 )
 _MONTH_DATE = (

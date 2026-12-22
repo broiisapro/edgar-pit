@@ -582,10 +582,10 @@ a CIK outside the universe keeps a null ticker. The storage model adds it to
 
 ## 14. Extraction and normaliser rules (decision A-47)
 
-- **Prompt:** `edgarpit/guidance/prompts/prompt-v1.md` carries the instructions
+- **Prompt:** `edgarpit/guidance/prompts/<version>.md` carries the instructions
   and JSON output schema for A-45 items with short worked examples written from
-  scratch and no model or vendor names. `PROMPT_VERSION = "prompt-v1"` names the
-  versioned prompt; later tuned versions add files and bump the constant.
+  scratch and no model or vendor names. `PROMPT_VERSION` names the
+  active version; tuned versions add files and bump the constant.
 - **Message selection:** `build_messages(text)` returns the system message
   (instructions/schema) plus one user message with the cleaned text passages,
   guidance-bearing sentences first (sentences with outlook/guidance/expects/
