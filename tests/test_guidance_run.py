@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import httpx
@@ -747,13 +747,13 @@ def test_live_mode_provider_error_counts_a_failure_and_keeps_going(
 
 def test_invalid_arguments_raise_value_error(database: Path, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="source"):
-        extract_guidance(database, tmp_path, source="human")  # type: ignore[arg-type]
+        extract_guidance(database, tmp_path, source=cast(Any, "human"))
     with pytest.raises(ValueError, match="mode"):
-        extract_guidance(database, tmp_path, source="llm", mode="live-ish")  # type: ignore[arg-type]
+        extract_guidance(database, tmp_path, source="llm", mode=cast(Any, "live-ish"))
     with pytest.raises(ValueError, match="limit"):
         extract_guidance(database, tmp_path, source="llm", limit=-1)
     with pytest.raises(ValueError, match="since"):
-        extract_guidance(database, tmp_path, source="llm", since="2025-01-01")  # type: ignore[arg-type]
+        extract_guidance(database, tmp_path, source="llm", since=cast(Any, "2025-01-01"))
     with pytest.raises(ValueError, match="accession"):
         extract_guidance(database, tmp_path, source="llm", accessions=["not-an-accession"])
 
