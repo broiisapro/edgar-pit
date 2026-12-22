@@ -186,6 +186,26 @@ def test_export_writes_a_materialised_explorer_database(exported: Exported) -> N
         con.close()
 
 
+def test_explorer_database_zstd_segment_padding_is_zeroed(exported: Exported) -> None:
+    data = exported.explorer.read_bytes()
+    con = connect(exported.explorer)
+    try:
+        block_size, total_blocks = con.execute(
+            "SELECT block_size, total_blocks FROM pragma_database_size()"
+        ).fetchone()
+        segments = con.execute(
+            "SELECT block_id, block_offset FROM pragma_storage_info('main.filings_text') "
+            "WHERE compression = 'ZSTD' AND block_id >= 0"
+        ).fetchall()
+    finally:
+        con.close()
+    assert segments
+    header_bytes = len(data) - int(total_blocks) * int(block_size)
+    for block_id, block_offset in segments:
+        segment = header_bytes + int(block_id) * int(block_size) + 8 + int(block_offset)
+        assert data[segment + 12 : segment + 16] == b"\x00\x00\x00\x00"
+
+
 def test_explorer_database_has_no_raw_rows_and_carries_universe(exported: Exported) -> None:
     full = connect(exported.db)
     slim = connect(exported.explorer)

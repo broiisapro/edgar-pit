@@ -47,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import struct
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -67,6 +68,12 @@ FILINGS_TEXT_ROW_GROUP_SIZE = 10_000
 PARQUET_COMPRESSION = "ZSTD"
 
 EXPLORER_DATABASE_NAME = "explorer.duckdb"
+
+_BLOCK_HEADER_BYTES = 8
+_ZSTD_SEGMENT_PADDING_OFFSET = 12
+_CHECKSUM_MULTIPLIER = 0xBF58476D1CE4E5B9
+_CHECKSUM_REMAINDER = 0xC6A4A7935BD1E995
+_UINT64_MASK = (1 << 64) - 1
 
 
 @dataclass(frozen=True)
@@ -384,6 +391,80 @@ def _build_info_fetch_range(build_info: Path) -> FetchRange | None:
     return FetchRange(min=minimum, max=maximum)
 
 
+def _checksum_remainder(data: bytes) -> int:
+    """Return DuckDB's checksum of a tail shorter than eight bytes."""
+    value = ((len(data) * _CHECKSUM_REMAINDER) & _UINT64_MASK) ^ 0xE17A1465
+    for number, byte in enumerate(data):
+        value ^= byte << (8 * number)
+    value = (value * _CHECKSUM_REMAINDER) & _UINT64_MASK
+    value ^= value >> 47
+    value = (value * _CHECKSUM_REMAINDER) & _UINT64_MASK
+    return value ^ (value >> 47)
+
+
+def _block_checksum(data: bytes) -> int:
+    """Return DuckDB's 64-bit checksum for a database block payload."""
+    if len(data) < 8:
+        return _checksum_remainder(data)
+    full = len(data) - len(data) % 8
+    value = 0x1505
+    for (word,) in struct.iter_unpack("<Q", data[:full]):
+        value ^= (word * _CHECKSUM_MULTIPLIER) & _UINT64_MASK
+    if full != len(data):
+        value ^= _checksum_remainder(data[full:])
+    return value & _UINT64_MASK
+
+
+def _normalise_zstd_segment_padding(path: Path, tables: list[str]) -> None:
+    """Zero DuckDB's uninitialised ZSTD segment padding and refresh checksums.
+
+    DuckDB's ``ZSTD`` column segment header carries four unused bytes that
+    the writer does not initialise; on some platforms they differ between
+    otherwise identical exports and change the block checksum. Every
+    ``ZSTD`` segment reported by ``pragma_storage_info`` is found through its
+    block and offset, those four bytes are zeroed, and the affected block
+    checksums are recomputed with DuckDB's own checksum function.
+    """
+    reader = duckdb.connect(str(path), read_only=True)
+    try:
+        size_row = reader.execute(
+            "SELECT block_size, total_blocks FROM pragma_database_size()"
+        ).fetchone()
+        segments: list[tuple[int, int]] = []
+        for name in tables:
+            segments.extend(
+                (int(block_id), int(block_offset))
+                for block_id, block_offset in reader.execute(
+                    "SELECT block_id, block_offset FROM "
+                    f"pragma_storage_info('main.{name}') "
+                    "WHERE compression = 'ZSTD' AND block_id >= 0"
+                ).fetchall()
+            )
+    finally:
+        reader.close()
+    if not segments:
+        return
+    if size_row is None:  # pragma: no cover - pragma_database_size always returns one row
+        raise RuntimeError(f"{path.name}: pragma_database_size returned no row")
+    block_size = int(size_row[0])
+    header_bytes = len(path.read_bytes()) - int(size_row[1]) * block_size
+    data = bytearray(path.read_bytes())
+    touched: set[int] = set()
+    for block_id, block_offset in segments:
+        start = header_bytes + block_id * block_size
+        segment = start + _BLOCK_HEADER_BYTES + block_offset
+        padding = segment + _ZSTD_SEGMENT_PADDING_OFFSET
+        if start < 0 or start + block_size > len(data) or padding + 4 > start + block_size:
+            raise RuntimeError(f"{path.name}: ZSTD segment in block {block_id} is out of range")
+        data[padding : padding + 4] = b"\x00\x00\x00\x00"
+        touched.add(block_id)
+    for block_id in touched:
+        start = header_bytes + block_id * block_size
+        checksum = _block_checksum(bytes(data[start + _BLOCK_HEADER_BYTES : start + block_size]))
+        struct.pack_into("<Q", data, start, checksum)
+    path.write_bytes(data)
+
+
 def _explorer_table_sources(con: duckdb.DuckDBPyConnection) -> list[tuple[ExplorerTable, str]]:
     """Return the ``(table, source)`` pairs to materialise in ``explorer.duckdb``.
 
@@ -418,8 +499,10 @@ def _materialise_explorer_database(
     materialising: that version enables ZSTD string compression, so the long
     8-K text stays small, while later compatibility versions write a
     non-reproducible file header. ALP and Roaring compression are disabled
-    because they also leave non-reproducible bytes in their output. With
-    these settings the fixture build is byte-reproducible across exports too.
+    because they also leave non-reproducible bytes in their output. The
+    unused padding field in DuckDB's ZSTD segment headers is zeroed and the
+    affected checksums recomputed, so two exports of the fixture build are
+    byte-identical across platforms and allocators too.
     """
     selected = _explorer_table_sources(con)
     target = out / EXPLORER_DATABASE_NAME
@@ -447,6 +530,7 @@ def _materialise_explorer_database(
                     )
             finally:
                 con.execute(f"DETACH DATABASE {alias}")
+            _normalise_zstd_segment_padding(staged, [table.name for table, _source in selected])
             os.replace(staged, target)
     finally:
         con.execute(f"SET disabled_compression_methods = '{previous_disabled}'")
