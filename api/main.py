@@ -10,7 +10,8 @@ opens one read-only connection to it and closes it again.
 A database built before the Phase 2 models (a 1.0.0 release) has neither
 ``main.fundamentals_pit_usd`` nor ``main.filings_text``; asking for USD values
 or 8-K text from such a database answers 501 with the missing table named,
-instead of a generic server error.
+instead of a generic server error. A database built before guidance storage has
+no ``main.guidance_pit``; ``/guidance`` answers 501 the same way.
 """
 
 from __future__ import annotations
@@ -127,6 +128,43 @@ class TextResponse(BaseModel):
     char_count: int
 
 
+class GuidanceResponse(BaseModel):
+    """One forward-guidance item known at a point in time.
+
+    ``acceptance_ts`` is ISO-8601 UTC with a ``Z`` suffix and the filing's
+    acceptance time, the only thing that decides when the item was known.
+    ``period_type`` is ``FY`` or ``Q``; ``fiscal_quarter`` is null exactly for
+    ``FY``; ``low``/``high`` are bounds in whole units or percent points (a
+    null open end); ``qualifier`` records the wording; ``currency`` is null
+    exactly when ``unit`` is ``percent``; ``evidence`` is the verbatim
+    supporting sentence from the cleaned text.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    cik: str
+    ticker: str | None
+    accession: str
+    document: str
+    acceptance_ts: UtcTimestamp
+    ts_imputed: bool
+    source: str
+    extractor_version: str
+    item_no: int
+    metric: str
+    metric_text: str
+    basis: str
+    period_type: str
+    fiscal_year: int
+    fiscal_quarter: int | None
+    low: float | None
+    high: float | None
+    qualifier: str
+    unit: str
+    currency: str | None
+    evidence: str
+
+
 class HealthResponse(BaseModel):
     """Service liveness."""
 
@@ -140,7 +178,8 @@ app = FastAPI(
         "A value is known at time t if and only if its filing's acceptance timestamp "
         "is at or before t. Timestamps are ISO-8601 UTC with a 'Z' suffix; values are "
         "in the unit reported by the filing, or in USD when currency=USD is requested. "
-        "8-K text is available per document section at /text."
+        "8-K text is available per document section at /text; forward guidance "
+        "extracted from Item 2.02 press releases is available at /guidance."
     ),
     version=__version__,
 )
@@ -373,3 +412,48 @@ def text(
     identifier = _identifier(ticker, cik)
     rows = _execute(lambda: query.filing_text(identifier, item=item, start=start, end=end, db=db))
     return [TextResponse.model_validate(row) for row in rows]
+
+
+@app.get(
+    "/guidance",
+    response_model=list[GuidanceResponse],
+    tags=["point-in-time"],
+    summary="Forward guidance known at a point in time",
+)
+def guidance(
+    db: Annotated[duckdb.DuckDBPyConnection, Depends(database)],
+    asof: Annotated[
+        datetime,
+        Query(
+            description=(
+                "As-of instant, ISO-8601 with 'Z' or an offset "
+                "(e.g. '2024-01-15T00:00:00Z'). Naive timestamps are rejected."
+            )
+        ),
+    ],
+    ticker: Annotated[
+        str | None, Query(description="Issuer ticker, case-insensitive (e.g. 'AAPL').")
+    ] = None,
+    cik: Annotated[
+        str | None, Query(description="Issuer CIK, 1-10 digits; zero-padded internally.")
+    ] = None,
+    metric: Annotated[
+        str | None, Query(description="Guidance metric filter, e.g. 'revenue'.")
+    ] = None,
+    source: Annotated[
+        Literal["llm", "regex"],
+        Query(description="Guidance source to read: 'llm' (default) or 'regex'."),
+    ] = "llm",
+) -> list[GuidanceResponse]:
+    """Return the latest forward guidance known at ``asof`` for one issuer.
+
+    Each row is the latest item per ``(metric, period_type, fiscal_year,
+    fiscal_quarter)`` with ``acceptance_ts <= asof`` for the requested source;
+    ``metric`` optionally filters to one metric. An issuer with no matching
+    guidance returns an empty list; unknown issuers give 404, naive or
+    malformed timestamps give 422 and a database without ``main.guidance_pit``
+    gives 501.
+    """
+    identifier = _identifier(ticker, cik)
+    rows = _execute(lambda: query.guidance(identifier, asof, metric=metric, source=source, db=db))
+    return [GuidanceResponse.model_validate(row) for row in rows]
