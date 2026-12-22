@@ -120,6 +120,49 @@ sources:
             data_type: TIMESTAMPTZ
           - name: source
             data_type: VARCHAR
+      - name: guidance
+        description: One row per extracted forward-guidance item (decision A-45).
+        columns:
+          - name: cik
+            data_type: VARCHAR(10)
+          - name: accession
+            data_type: VARCHAR
+          - name: document
+            data_type: VARCHAR
+          - name: acceptance_ts
+            data_type: TIMESTAMPTZ
+          - name: ts_imputed
+            data_type: BOOLEAN
+          - name: source
+            data_type: VARCHAR
+          - name: extractor_version
+            data_type: VARCHAR
+          - name: item_no
+            data_type: INTEGER
+          - name: metric
+            data_type: VARCHAR
+          - name: metric_text
+            data_type: VARCHAR
+          - name: basis
+            data_type: VARCHAR
+          - name: period_type
+            data_type: VARCHAR
+          - name: fiscal_year
+            data_type: INTEGER
+          - name: fiscal_quarter
+            data_type: INTEGER
+          - name: low
+            data_type: DOUBLE
+          - name: high
+            data_type: DOUBLE
+          - name: qualifier
+            data_type: VARCHAR
+          - name: unit
+            data_type: VARCHAR
+          - name: currency
+            data_type: VARCHAR
+          - name: evidence
+            data_type: VARCHAR
       - name: concept_map
         description: Canonical field map loaded from config/concept_map.yaml (decision A-20).
         columns:

@@ -227,10 +227,17 @@ def test_filings_text_and_fx_empty_frames_pass() -> None:
     FxDailySchema.validate(doubles.fx_daily_frame().head(0))
 
 
-def test_the_staging_contract_covers_all_five_raw_tables() -> None:
-    # Decision A-38: filings_text and fx_daily are staging tables now, not a
-    # separate Phase 2 mapping, so every consumer reads one contract.
-    assert set(SCHEMAS) == {"filings", "events_8k", "facts_raw", "filings_text", "fx_daily"}
+def test_the_staging_contract_covers_all_six_raw_tables() -> None:
+    # Decisions A-38 and A-45: filings_text, fx_daily and guidance are staging
+    # tables, so every consumer reads one contract.
+    assert set(SCHEMAS) == {
+        "filings",
+        "events_8k",
+        "facts_raw",
+        "filings_text",
+        "fx_daily",
+        "guidance",
+    }
     assert set(COLUMNS) == set(SCHEMAS)
     assert set(DUCKDB_TYPES) == set(SCHEMAS)
 
@@ -417,17 +424,26 @@ def test_fundamentals_pit_usd_double_waits_for_a_late_rate() -> None:
 # --- raw.guidance (decision A-45) -------------------------------------------
 
 
-def test_guidance_schema_is_validated_but_not_yet_in_the_staging_contract() -> None:
+def test_guidance_schema_is_part_of_the_staging_contract() -> None:
     frame = doubles.guidance_frame()
     GuidanceSchema.validate(frame)
     GuidanceSchema.validate(frame.head(0))
-    assert "guidance" not in SCHEMAS
-    assert "guidance" not in COLUMNS
-    assert "guidance" not in DUCKDB_TYPES
+    assert SCHEMAS["guidance"] is GuidanceSchema
+    assert COLUMNS["guidance"] == GUIDANCE_COLUMNS
+    assert DUCKDB_TYPES["guidance"] == GUIDANCE_DUCKDB_TYPES
     assert list(GuidanceSchema.to_schema().columns) == GUIDANCE_COLUMNS
     assert list(GUIDANCE_DUCKDB_TYPES) == GUIDANCE_COLUMNS
-    with pytest.raises(ValueError):
-        duckdb_ddl("guidance")
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE SCHEMA raw")
+        con.execute(duckdb_ddl("guidance"))
+        described = {row[0]: row[1] for row in con.execute("DESCRIBE raw.guidance").fetchall()}
+        assert described["acceptance_ts"] == "TIMESTAMP WITH TIME ZONE"
+        assert described["fiscal_quarter"] == "INTEGER"
+        assert described["low"] == "DOUBLE"
+        con.execute("INSERT INTO raw.guidance SELECT * FROM raw.guidance")
+    finally:
+        con.close()
 
 
 def test_guidance_column_order_is_enforced() -> None:

@@ -42,9 +42,18 @@ from edgarpit.concepts import (
     ConceptMap,
     load_concept_map,
 )
+from edgarpit.config import Settings
 from edgarpit.fx.valet import parse_valet
+from edgarpit.guidance import llm_extract, regex_extract
+from edgarpit.guidance.run import (
+    doc_context,
+    fiscal_year_end_month,
+    fiscal_year_end_months_from_filings,
+    press_releases_from_filings_text,
+)
 from edgarpit.ingest.companyfacts import ingest_facts
 from edgarpit.ingest.submissions import ingest_filings, load_item_labels
+from edgarpit.llm.provider import LLMProvider, request_key
 from edgarpit.rawcache import RawCache
 from edgarpit.schemas import COLUMNS, DUCKDB_TYPES, SCHEMAS, duckdb_ddl
 from edgarpit.text.ingest import ingest_text
@@ -67,6 +76,7 @@ BUILD_INFO_TABLES: tuple[str, ...] = (
     "raw.facts_raw",
     "raw.filings_text",
     "raw.fx_daily",
+    "raw.guidance",
     "raw.concept_map",
     "raw.universe",
     "main.fundamentals_pit",
@@ -75,6 +85,7 @@ BUILD_INFO_TABLES: tuple[str, ...] = (
     "main.events_8k",
     "main.filings",
     "main.filings_text",
+    "main.guidance_pit",
 )
 
 DEFAULT_UNIVERSE_CSV = Path(__file__).resolve().parents[1] / "config" / "universe.csv"
@@ -253,18 +264,22 @@ def load_tables(
     facts_raw: pl.DataFrame,
     filings_text: pl.DataFrame,
     fx_daily: pl.DataFrame,
+    guidance: pl.DataFrame | None = None,
 ) -> None:
     """Validate each frame with its Pandera schema and replace the ``raw.*`` tables.
 
-    ``filings``, ``events_8k``, ``facts_raw``, ``filings_text`` and ``fx_daily``
-    must be valid under :class:`edgarpit.schemas.FilingsSchema`,
+    ``filings``, ``events_8k``, ``facts_raw``, ``filings_text``, ``fx_daily``
+    and ``guidance`` must be valid under
+    :class:`edgarpit.schemas.FilingsSchema`,
     :class:`edgarpit.schemas.Events8kSchema`,
     :class:`edgarpit.schemas.FactsRawSchema`,
-    :class:`edgarpit.schemas.FilingsTextSchema` and
-    :class:`edgarpit.schemas.FxDailySchema`; an empty frame of the table's
-    contract columns is the way to load nothing. The connection's timezone is
-    set to UTC before loading (decision A-5). Each frame is validated before any
-    statement is executed, then all five tables are dropped, recreated from
+    :class:`edgarpit.schemas.FilingsTextSchema`,
+    :class:`edgarpit.schemas.FxDailySchema` and
+    :class:`edgarpit.schemas.GuidanceSchema`; an empty frame of the table's
+    contract columns is the way to load nothing. ``guidance=None`` loads an
+    empty ``raw.guidance`` table. The connection's timezone is set to UTC
+    before loading (decision A-5). Each frame is validated before any statement
+    is executed, then all six tables are dropped, recreated from
     :func:`edgarpit.schemas.duckdb_ddl` and filled in one transaction, so an
     invalid frame raises :class:`pandera.errors.SchemaError` with nothing
     written. All timestamps are timezone-aware UTC instants.
@@ -275,6 +290,7 @@ def load_tables(
         "facts_raw": facts_raw,
         "filings_text": filings_text,
         "fx_daily": fx_daily,
+        "guidance": _empty_contract_frame("guidance") if guidance is None else guidance,
     }
     for table, frame in frames.items():
         SCHEMAS[table].validate(frame)
@@ -444,6 +460,62 @@ def _ingest_fx_daily(raw: RawCache) -> pl.DataFrame:
     return pl.concat(frames)
 
 
+def _ingest_guidance(
+    raw: RawCache,
+    filings_text: pl.DataFrame,
+    filings: pl.DataFrame,
+) -> pl.DataFrame:
+    """Derive ``raw.guidance`` from cached LLM responses and the regex baseline.
+
+    Every ``EX-99.1`` document in ``filings_text`` is given the issuer's fiscal
+    year-end month (modal ``report_date`` month over its annual filings,
+    December when absent) and its acceptance date in ``America/New_York`` as
+    :class:`~edgarpit.guidance.llm_extract.DocContext`; ``regex_extract`` runs
+    over every document's text. For the LLM source the request key of the
+    current prompt version and that text is computed and, when the raw cache
+    holds a response for it, the response is replayed through
+    :func:`edgarpit.guidance.llm_extract.parse_response`; responses recorded
+    for another prompt version or another text never match the key and are
+    ignored. Rows from both sources are concatenated and sorted by
+    ``(cik, accession, document, source, item_no)``. Returns an empty frame
+    with the contract columns when ``filings_text`` has no ``EX-99.1``
+    documents or neither source produces rows. Malformed cached responses and
+    provider errors propagate unchanged.
+    """
+    if filings_text.height == 0:
+        return _empty_contract_frame("guidance")
+    releases = press_releases_from_filings_text(filings_text)
+    if not releases:
+        return _empty_contract_frame("guidance")
+    months = fiscal_year_end_months_from_filings(filings)
+    provider = LLMProvider(Settings(), cache=raw, mode="recorded")
+    frames: list[pl.DataFrame] = []
+    for release in releases:
+        ctx = doc_context(release, fiscal_year_end_month(months, release.cik))
+        regex_frame = regex_extract.extract_regex(release.text, ctx)
+        if regex_frame.height:
+            frames.append(regex_frame)
+        messages = llm_extract.build_messages(release.text)
+        key = request_key(
+            messages,
+            accession=release.accession,
+            extractor_version=llm_extract.PROMPT_VERSION,
+        )
+        if raw.latest("llm", release.cik, key) is not None:
+            response = provider.complete(
+                messages,
+                cik=release.cik,
+                accession=release.accession,
+                extractor_version=llm_extract.PROMPT_VERSION,
+            )
+            llm_frame, _stats = llm_extract.parse_response(response.content, release.text, ctx)
+            if llm_frame.height:
+                frames.append(llm_frame)
+    if not frames:
+        return _empty_contract_frame("guidance")
+    return pl.concat(frames).sort(["cik", "accession", "document", "source", "item_no"])
+
+
 def _run_dbt(db_path: Path, target_path: Path) -> dbtRunnerResult:
     """Run ``dbt build --target build`` against ``db_path`` and return the result.
 
@@ -564,7 +636,13 @@ def build_from_raw(raw_dir: Path, out_dir: Path) -> Path:
     :func:`edgarpit.text.ingest.ingest_text` for every accession with a cached
     filing index and ``raw.fx_daily`` by :func:`edgarpit.fx.valet.parse_valet`
     for every cached FX series (decision A-37); a cache without those endpoints
-    loads both tables empty, so a Phase 1 cache still builds. ``raw.universe``
+    loads both tables empty, so a Phase 1 cache still builds. ``raw.guidance``
+    is derived by :func:`_ingest_guidance`: the regex baseline runs over every
+    ``EX-99.1`` document in ``raw.filings_text`` and every cached ``llm``
+    response whose request key matches the current ``PROMPT_VERSION`` and
+    document text is parsed through
+    :func:`edgarpit.guidance.llm_extract.parse_response`; both sources are empty
+    when no press release text or cached response is present. ``raw.universe``
     carries exactly the cached issuers that the project's universe files list
     (:func:`reference_universe`), so every row the build produces can be joined
     to its ticker and no issuer the cache lacks is listed.
@@ -601,13 +679,16 @@ def build_from_raw(raw_dir: Path, out_dir: Path) -> Path:
         )
     con = duckdb.connect(str(db_path))
     try:
+        filings_text = _ingest_filings_text(raw, deduplicated_filings)
+        guidance = _ingest_guidance(raw, filings_text, deduplicated_filings)
         load_tables(
             con,
             filings=deduplicated_filings,
             events_8k=deduplicated_events,
             facts_raw=pl.concat(facts_frames),
-            filings_text=_ingest_filings_text(raw, deduplicated_filings),
+            filings_text=filings_text,
             fx_daily=_ingest_fx_daily(raw),
+            guidance=guidance,
         )
         universe = reference_universe(cached_ciks)
         unmapped = sorted(set(cached_ciks) - set(universe.get_column("cik").to_list()))

@@ -455,6 +455,7 @@ def test_build_calls_build_from_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                         "raw.facts_raw": 3,
                         "raw.filings_text": 0,
                         "raw.fx_daily": 0,
+                        "raw.guidance": 0,
                         "raw.concept_map": 61,
                         "raw.universe": 40,
                         "main.fundamentals_pit": 7,
@@ -463,6 +464,7 @@ def test_build_calls_build_from_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                         "main.events_8k": 0,
                         "main.filings": 12,
                         "main.filings_text": 0,
+                        "main.guidance_pit": 0,
                     },
                     "dbt": "PASS=68 WARN=0 ERROR=0 SKIP=0 TOTAL=68",
                 }

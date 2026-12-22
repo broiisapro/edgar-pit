@@ -1,0 +1,100 @@
+version: 2
+
+models:
+  - name: guidance_pit
+    description: >-
+      raw.guidance plus the issuer ticker from raw.universe (left join on cik,
+      null for a CIK outside the universe), same rows and key as raw.guidance.
+      A guidance row is known at its filing's acceptance_ts and at no earlier
+      time (decisions A-45, A-50).
+    tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [accession, document, source, item_no]
+    columns:
+      - name: cik
+        tests:
+          - not_null
+      - name: accession
+        tests:
+          - not_null
+      - name: document
+        tests:
+          - not_null
+      - name: acceptance_ts
+        tests:
+          - not_null
+      - name: ts_imputed
+        tests:
+          - not_null
+      - name: source
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["llm", "regex"]
+      - name: extractor_version
+        tests:
+          - not_null
+      - name: item_no
+        tests:
+          - not_null
+      - name: metric
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - revenue
+                  - eps_diluted
+                  - eps_adjusted
+                  - gross_margin
+                  - operating_margin
+                  - operating_income
+                  - net_income
+                  - ebitda_adjusted
+                  - capex
+                  - free_cash_flow
+                  - other
+      - name: metric_text
+        tests:
+          - not_null
+      - name: basis
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["gaap", "non_gaap", "unspecified"]
+      - name: period_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["FY", "Q"]
+      - name: fiscal_year
+        tests:
+          - not_null
+      - name: low
+        description: Lower bound in whole units or percent points; null for an open end.
+      - name: high
+        description: Upper bound in whole units or percent points; null for an open end.
+      - name: qualifier
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["range", "point", "approximately", "at_least", "at_most"]
+      - name: unit
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["USD", "CAD", "USD/shares", "CAD/shares", "percent"]
+      - name: currency
+        tests:
+          - accepted_values:
+              arguments:
+                values: ["USD", "CAD"]
+      - name: evidence
+        tests:
+          - not_null

@@ -64,12 +64,13 @@ def test_empty_staging_leaves_empty_tables(tmp_path: Path) -> None:
         "facts_raw",
         "filings_text",
         "fx_daily",
+        "guidance",
         "concept_map",
         "universe",
     }
     con = duckdb.connect(str(db_path), read_only=True)
     try:
-        for table in ("filings", "events_8k", "facts_raw", "filings_text", "fx_daily"):
+        for table in ("filings", "events_8k", "facts_raw", "filings_text", "fx_daily", "guidance"):
             assert con.execute(f"SELECT count(*) FROM raw.{table}").fetchone() == (0,)
         assert con.execute("SELECT count(*) FROM raw.concept_map").fetchone() != (0,)
         assert con.execute("SELECT count(*) FROM raw.universe").fetchone() == (40,)
