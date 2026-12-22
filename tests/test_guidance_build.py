@@ -412,8 +412,8 @@ def test_build_from_raw_derives_both_sources_from_a_cache_and_the_stored_text(
     db = build_from_raw(cache_root, tmp_path / "out")
 
     info = json.loads((tmp_path / "out" / BUILD_INFO_NAME).read_text(encoding="utf-8"))
-    assert info["tables"]["raw.guidance"] == 2
-    assert info["tables"]["main.guidance_pit"] == 2
+    assert info["tables"]["raw.guidance"] == 10
+    assert info["tables"]["main.guidance_pit"] == 10
     con = duckdb.connect(str(db))
     try:
         con.execute("SET TimeZone='UTC'")
@@ -456,14 +456,14 @@ def test_build_from_raw_derives_both_sources_from_a_cache_and_the_stored_text(
             ),
         ]
         tickers = con.execute("select distinct ticker from main.guidance_pit").fetchall()
-        assert tickers == [("AAPL",)]
+        assert tickers == [("SHOP",), ("AAPL",)]
         text_rows = con.execute(
             "select text from main.filings_text "
             "where accession = '0000320193-25-000077' and doc_type = 'EX-99.1'"
         ).fetchall()
         assert any(evidence in row[0] for row in text_rows)
         distinct_docs = con.execute("select count(distinct document) from raw.guidance").fetchone()
-        assert distinct_docs == (1,)
+        assert distinct_docs == (3,)
     finally:
         con.close()
 

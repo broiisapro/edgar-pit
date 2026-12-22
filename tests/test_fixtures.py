@@ -668,7 +668,7 @@ def test_staging_guidance_rows_name_staged_filings_and_text() -> None:
         if row["source"] == "llm":
             assert row["extractor_version"] == "prompt-v1", row
         else:
-            assert row["extractor_version"] == "regex-v1", row
+            assert row["extractor_version"] == "regex-v4", row
         if row["period_type"] == "FY":
             assert row["fiscal_quarter"] == "", row
         else:
