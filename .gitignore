@@ -24,6 +24,8 @@ build/
 data/
 build-live/
 release/
+# Owner gold labels written by edgarpit label (decision A-48)
+labels/
 *.duckdb
 *.duckdb.wal
 
