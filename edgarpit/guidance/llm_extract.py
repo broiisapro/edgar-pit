@@ -29,7 +29,7 @@ from edgarpit.schemas import (
     GuidanceSchema,
 )
 
-PROMPT_VERSION = "prompt-v1"
+PROMPT_VERSION = "prompt-v2"
 
 #: Instruction and JSON-schema template directory; the active version is
 #: ``prompts/<PROMPT_VERSION>.md``.
@@ -38,6 +38,11 @@ PROMPTS_DIR = Path(__file__).with_name("prompts")
 #: Maximum number of characters of selected document text sent in the user
 #: message (about 3 000 input tokens together with the system template).
 TEXT_CHAR_BUDGET = 12000
+
+#: Output-token cap requested from the provider for one document extraction.
+#: The chat endpoint spends part of this budget before emitting the JSON body;
+#: 8 192 leaves room for the item list without truncating the response.
+MAX_OUTPUT_TOKENS = 16384
 
 _GUIDANCE_DTYPES: dict[str, Any] = {
     "cik": pl.String,
@@ -81,6 +86,37 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 _EPS_METRICS = frozenset({"eps_diluted", "eps_adjusted"})
 _POINT_QUALIFIERS = frozenset({"point", "approximately"})
+_MONTH_NUMBERS = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
+_COMPACT_QUARTER_RE = re.compile(
+    r"^(?:q\s*([1-4])|([1-4])\s*q)\s*['’]?(\d{2}|\d{4})$",
+    re.IGNORECASE,
+)
+_FISCAL_ENDING_RE = re.compile(
+    r"\bfiscal(?:\s+year)?\s+ending\b.*?\b((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_MONTH_YEAR_RE = re.compile(
+    r"\b(" + "|".join(_MONTH_NUMBERS) + r")\s+(?:\d{1,2},\s*)?((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_BARE_YEAR_RE = re.compile(r"^((?:19|20)\d{2})$")
+_PLAN_YEAR_RE = re.compile(
+    r"^((?:19|20)\d{2})\s+(?:operating\s+plan|plan|outlook|guidance|budget)$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -301,6 +337,46 @@ def _normalize_bound(
     return (amount, unit, currency)
 
 
+def _normalize_period_wording(wording: str, ctx: DocContext) -> str:
+    """Convert common period spellings into the forms ``parse_period`` accepts.
+
+    Handles compact quarters (``1Q24``, ``Q1'24``), fiscal years ending on a
+    date (``fiscal year ending June 30, 2019``), calendar month/year quarters
+    (``June 2017 quarter``, ``three months ending January 31, 2022``) mapped
+    into the issuer's fiscal calendar, bare years (``2024``) and plan years
+    (``2019 operating plan``). Multi-year or half-year wording is returned
+    unchanged so ``parse_period`` can reject it.
+    """
+    text = wording.strip()
+    compact = _COMPACT_QUARTER_RE.fullmatch(text)
+    if compact is not None:
+        quarter = compact.group(1) or compact.group(2)
+        year_token = compact.group(3)
+        year = int(year_token) if len(year_token) == 4 else 2000 + int(year_token)
+        return f"Q{quarter} fiscal {year}"
+    ending = _FISCAL_ENDING_RE.search(text)
+    if ending is not None:
+        return f"fiscal {ending.group(1)}"
+    month_year = _MONTH_YEAR_RE.search(text)
+    lowered = text.lower()
+    if month_year is not None and (
+        "quarter" in lowered or "three months" in lowered or "three-month" in lowered
+    ):
+        month = _MONTH_NUMBERS[month_year.group(1).lower()]
+        year = int(month_year.group(2))
+        fiscal_year = year if month <= ctx.fiscal_year_end_month else year + 1
+        start_month = ctx.fiscal_year_end_month % 12 + 1
+        quarter = ((month - start_month) % 12) // 3 + 1
+        return f"Q{quarter} fiscal {fiscal_year}"
+    bare = _BARE_YEAR_RE.fullmatch(text)
+    if bare is not None:
+        return f"fiscal {bare.group(1)}"
+    plan = _PLAN_YEAR_RE.fullmatch(text)
+    if plan is not None:
+        return f"fiscal {plan.group(1)}"
+    return text
+
+
 def _period_from_item(item: Mapping[str, Any], ctx: DocContext) -> PeriodRef:
     """Resolve the item's period wording or structured period fields."""
     wording = item.get("period")
@@ -312,8 +388,9 @@ def _period_from_item(item: Mapping[str, Any], ctx: DocContext) -> PeriodRef:
     if wording is not None:
         if not isinstance(wording, str):
             raise _InvalidItem("period must be text")
+        normalized = _normalize_period_wording(wording, ctx)
         reference = parse_period(
-            wording,
+            normalized,
             fiscal_year_end_month=ctx.fiscal_year_end_month,
             document_date=ctx.document_date,
         )
@@ -547,5 +624,6 @@ def extract_llm(
         cik=ctx.cik,
         accession=ctx.accession,
         extractor_version=PROMPT_VERSION,
+        max_tokens=MAX_OUTPUT_TOKENS,
     )
     return parse_response(response.content, text, ctx)

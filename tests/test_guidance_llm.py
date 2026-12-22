@@ -12,6 +12,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from edgarpit.config import Settings
+from edgarpit.guidance import llm_extract
 from edgarpit.guidance.llm_extract import (
     PROMPT_VERSION,
     PROMPTS_DIR,
@@ -83,7 +84,7 @@ def test_prompt_template_has_schema_and_worked_examples() -> None:
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}.md"
     assert template_path.is_file()
     text = template_path.read_text(encoding="utf-8")
-    assert PROMPT_VERSION == "prompt-v1"
+    assert PROMPT_VERSION == "prompt-v2"
     for key in (
         "metric",
         "metric_text",
@@ -401,6 +402,72 @@ def test_parse_response_quarter_versus_full_year_periods() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("wording", "fiscal_year_end_month", "expected"),
+    [
+        ("2024", 9, ("FY", 2024, None)),
+        ("1Q24", 9, ("Q", 2024, 1)),
+        ("Q1'24", 9, ("Q", 2024, 1)),
+        ("June 2017 quarter", 6, ("Q", 2017, 4)),
+        ("Three Months Ending January 31, 2022", 7, ("Q", 2022, 2)),
+        ("fiscal year ending June 30, 2019", 6, ("FY", 2019, None)),
+        ("2019 operating plan", 12, ("FY", 2019, None)),
+        ("fiscal 2027", 9, ("FY", 2027, None)),
+        ("Q1 fiscal 2027", 9, ("Q", 2027, 1)),
+        ("the fourth quarter", 9, ("Q", 2026, 4)),
+    ],
+)
+def test_parse_response_normalises_common_period_wording(
+    wording: str,
+    fiscal_year_end_month: int,
+    expected: tuple[str, int, int | None],
+) -> None:
+    item = base_item(period=wording)
+    frame, stats = parse_response(
+        payload([item]),
+        DOCUMENT_TEXT,
+        context(fiscal_year_end_month=fiscal_year_end_month),
+    )
+
+    assert stats.items == 1, stats
+    row = frame.row(0, named=True)
+    assert (row["period_type"], row["fiscal_year"], row["fiscal_quarter"]) == expected
+
+
+def test_parse_response_rejects_a_multi_year_period_wording() -> None:
+    frame, stats = parse_response(
+        payload([base_item(period="2022 & 2023")]),
+        DOCUMENT_TEXT,
+        context(),
+    )
+
+    assert stats == ExtractStats(items=0, dropped_no_evidence=0, dropped_invalid=1)
+    assert frame.height == 0
+
+
+def test_parse_response_keeps_negative_decline_range_in_order() -> None:
+    text = "Guidance assumes an organic sales decline in the range of 13% to 9%."
+    item = base_item(
+        metric="revenue",
+        metric_text="organic sales",
+        basis="non_gaap",
+        period="fiscal 2021",
+        low="-13%",
+        high="-9%",
+        qualifier="range",
+        unit="percent",
+        evidence=text,
+    )
+    frame, stats = parse_response(payload([item]), text, context())
+
+    assert stats.items == 1, stats
+    row = frame.row(0, named=True)
+    assert row["low"] == -13.0
+    assert row["high"] == -9.0
+    assert row["unit"] == "percent"
+    assert row["currency"] is None
+
+
 def test_parse_response_accepts_structured_period_fields() -> None:
     item = base_item(period=None, period_type="Q", fiscal_year=2026, fiscal_quarter=2)
     frame, stats = parse_response(payload([item]), DOCUMENT_TEXT, context())
@@ -508,7 +575,7 @@ def test_extract_llm_makes_one_provider_call_per_document() -> None:
     assert call["accession"] == ACCESSION
     assert call["extractor_version"] == PROMPT_VERSION
     assert call["temperature"] == 0.0
-    assert call["max_tokens"] == 1200
+    assert call["max_tokens"] == llm_extract.MAX_OUTPUT_TOKENS
     assert stats.items == 1
     assert frame.row(0, named=True)["metric"] == "revenue"
 
