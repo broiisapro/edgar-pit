@@ -27,7 +27,7 @@ import duckdb
 import pytest
 
 from edgarpit import query
-from edgarpit.export import EXPORTS, PHASE2_EXPORTS, export_release
+from edgarpit.export import EXPORTS, PHASE2_EXPORTS, PHASE3_EXPORTS, export_release
 from edgarpit.load import build_from_raw
 from edgarpit.qa import run_qa
 from edgarpit.rawcache import RawCache
@@ -536,9 +536,9 @@ def test_export_twice_is_byte_identical(con: duckdb.DuckDBPyConnection, tmp_path
         out_dir = tmp_path / name
         manifest = export_release(con, out_dir)
         files = sorted(path.name for path in out_dir.glob("*.parquet"))
-        assert len(files) == len(EXPORTS) + len(PHASE2_EXPORTS) == 8
+        assert len(files) == len(EXPORTS) + len(PHASE2_EXPORTS) + len(PHASE3_EXPORTS) == 9
         assert {entry.table for entry in manifest.files} == {
-            table.name for table in (*EXPORTS, *PHASE2_EXPORTS)
+            table.name for table in (*EXPORTS, *PHASE2_EXPORTS, *PHASE3_EXPORTS)
         }
         names = files
         exports.append({file: (out_dir / file).read_bytes() for file in files})
