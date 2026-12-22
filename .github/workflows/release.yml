@@ -127,6 +127,7 @@ jobs:
           - filings_text.parquet - the text of every selected 8-K, split into item sections, known at the acceptance time of the filing it came from.
           - fx_daily.parquet - the Bank of Canada FXUSDCAD series with the instant each observation became public.
           - facts_raw.parquet - every XBRL fact as filed, before concept mapping, so a mapped value can be traced back to its source.
+          - guidance.parquet - forward guidance extracted from Item 2.02 press releases by the LLM and regex baseline, with the verbatim evidence sentence and the filing's acceptance time.
           - manifest.json - row counts, SHA-256 per Parquet file and for explorer.duckdb, and the SEC fetch date range this build used.
           - build-info.json - package version, table row counts and raw-cache document counts.
           - SHA256SUMS - the SHA-256 of every file above.

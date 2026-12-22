@@ -39,6 +39,7 @@ EXPLORER_TABLES = (
     "filings",
     "filings_text",
     "universe",
+    "guidance_pit",
 )
 
 FIXED_ORDER = {
@@ -58,6 +59,10 @@ FIXED_ORDER = {
         "accession, document, section_order, section",
     ),
     "universe": ("raw.universe", "cik, ticker"),
+    "guidance_pit": (
+        "main.guidance_pit",
+        "cik, accession, document, source, item_no",
+    ),
 }
 
 QUERY_CASES = (
