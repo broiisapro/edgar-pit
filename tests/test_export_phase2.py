@@ -18,16 +18,19 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import doubles
 import duckdb
 import pyarrow.parquet as pq
 from typer.testing import CliRunner
 
 from edgarpit.cli import app
 from edgarpit.export import (
+    EXPLORER_DATABASE_NAME,
     EXPORTS,
     FILINGS_TEXT_ROW_GROUP_SIZE,
     PARQUET_ROW_GROUP_SIZE,
     PHASE2_EXPORTS,
+    PHASE3_EXPORTS,
     Manifest,
     export_release,
 )
@@ -639,3 +642,150 @@ def test_cli_export_lists_the_phase2_files(tmp_path: Path) -> None:
     for table in PHASE2_EXPORTS:
         assert f"{table.name}.parquet" in result.stdout
     assert len(manifest_json(out)["files"]) == len(EXPORTS) + len(PHASE2_EXPORTS)
+
+
+def add_guidance_tables(
+    con: duckdb.DuckDBPyConnection, rows: list[doubles.GuidanceRow] | None = None
+) -> None:
+    """Create and fill ``raw.guidance`` and ``main.guidance_pit`` in ``con``."""
+    frame = doubles.guidance_frame(rows)
+    doubles.create_guidance_tables(con, frame)
+
+
+def test_phase3_guidance_joins_the_release(tmp_path: Path) -> None:
+    db = build_db(tmp_path / "edgarpit.duckdb")
+    con = duckdb.connect(str(db))
+    try:
+        add_guidance_tables(con)
+    finally:
+        con.close()
+    out = tmp_path / "release"
+    manifest = run_export(db, out)
+
+    assert [entry.table for entry in manifest.files] == [
+        table.name for table in (*EXPORTS, *PHASE2_EXPORTS, *PHASE3_EXPORTS)
+    ]
+    entries = entries_by_table(out)
+    path = out / "guidance.parquet"
+    assert path.is_file()
+    assert entries["guidance"]["rows"] == 3
+    assert entries["guidance"]["bytes"] == path.stat().st_size
+    assert entries["guidance"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert entries["guidance"]["schema"] == {
+        "cik": "VARCHAR",
+        "accession": "VARCHAR",
+        "document": "VARCHAR",
+        "acceptance_ts": "TIMESTAMP WITH TIME ZONE",
+        "ts_imputed": "BOOLEAN",
+        "source": "VARCHAR",
+        "extractor_version": "VARCHAR",
+        "item_no": "INTEGER",
+        "metric": "VARCHAR",
+        "metric_text": "VARCHAR",
+        "basis": "VARCHAR",
+        "period_type": "VARCHAR",
+        "fiscal_year": "INTEGER",
+        "fiscal_quarter": "INTEGER",
+        "low": "DOUBLE",
+        "high": "DOUBLE",
+        "qualifier": "VARCHAR",
+        "unit": "VARCHAR",
+        "currency": "VARCHAR",
+        "evidence": "VARCHAR",
+        "ticker": "VARCHAR",
+    }
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        expected = con.execute(
+            "SELECT * FROM main.guidance_pit ORDER BY cik, accession, document, source, item_no"
+        ).fetchall()
+        exported = con.execute(f"SELECT * FROM parquet_scan('{path.as_posix()}')").fetchall()
+        explorer_con = duckdb.connect(str(out / EXPLORER_DATABASE_NAME), read_only=True)
+        try:
+            explorer_rows = explorer_con.execute("SELECT * FROM main.guidance_pit").fetchall()
+        finally:
+            explorer_con.close()
+    finally:
+        con.close()
+    assert exported == expected
+    assert explorer_rows == expected
+    assert manifest.explorer_database is not None
+    assert "guidance_pit" in manifest.explorer_database.tables
+
+
+def test_guidance_export_is_deterministic_and_order_independent(tmp_path: Path) -> None:
+    rows = list(reversed(doubles.default_guidance()))
+    first_db = build_db(tmp_path / "first.duckdb")
+    con = duckdb.connect(str(first_db))
+    try:
+        add_guidance_tables(con)
+    finally:
+        con.close()
+    second_path = tmp_path / "second.duckdb"
+    second_db = build_db(second_path)
+    con = duckdb.connect(str(second_db))
+    try:
+        add_guidance_tables(con, rows)
+    finally:
+        con.close()
+
+    first_out = tmp_path / "first-release"
+    second_out = tmp_path / "second-release"
+    first = run_export(first_db, first_out)
+    second = run_export(second_db, second_out)
+
+    assert (first_out / "guidance.parquet").read_bytes() == (
+        second_out / "guidance.parquet"
+    ).read_bytes()
+    assert (first_out / EXPLORER_DATABASE_NAME).read_bytes() == (
+        second_out / EXPLORER_DATABASE_NAME
+    ).read_bytes()
+    assert first.explorer_database == second.explorer_database
+
+
+def test_empty_guidance_table_is_exported_with_zero_rows(tmp_path: Path) -> None:
+    db = build_db(tmp_path / "edgarpit.duckdb")
+    con = duckdb.connect(str(db))
+    try:
+        add_guidance_tables(con, [])
+    finally:
+        con.close()
+    out = tmp_path / "release"
+    run_export(db, out)
+
+    entries = entries_by_table(out)
+    assert entries["guidance"]["rows"] == 0
+    assert (out / "guidance.parquet").is_file()
+    explorer = duckdb.connect(str(out / EXPLORER_DATABASE_NAME), read_only=True)
+    try:
+        assert explorer.execute("SELECT count(*) FROM main.guidance_pit").fetchone() == (0,)
+    finally:
+        explorer.close()
+
+
+def test_database_without_guidance_does_not_export_guidance(tmp_path: Path) -> None:
+    db = build_db(tmp_path / "edgarpit.duckdb")
+    out = tmp_path / "release"
+    manifest = run_export(db, out)
+
+    assert [entry.table for entry in manifest.files] == [
+        table.name for table in (*EXPORTS, *PHASE2_EXPORTS)
+    ]
+    assert not (out / "guidance.parquet").exists()
+    assert manifest.explorer_database is not None
+    assert "guidance_pit" not in manifest.explorer_database.tables
+
+
+def test_cli_export_lists_guidance_when_present(tmp_path: Path) -> None:
+    db = build_db(tmp_path / "edgarpit.duckdb")
+    con = duckdb.connect(str(db))
+    try:
+        add_guidance_tables(con)
+    finally:
+        con.close()
+    out = tmp_path / "release"
+    result = RUNNER.invoke(app, ["export", "--db", str(db), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert "guidance.parquet:" in result.stdout
+    assert "guidance.parquet" in [item["file"] for item in manifest_json(out)["files"]]

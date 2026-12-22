@@ -48,10 +48,15 @@ _TEXT_COLUMNS = (
 
 _USD_TABLE = "main.fundamentals_pit_usd"
 _TEXT_TABLE = "main.filings_text"
+_GUIDANCE_TABLE = "main.guidance_pit"
 
-_ISSUER_UNION = (
-    "SELECT cik, ticker FROM main.fundamentals_pit UNION SELECT cik, ticker FROM main.events_8k"
+_GUIDANCE_COLUMNS = (
+    "cik, ticker, accession, document, acceptance_ts, ts_imputed, source, extractor_version, "
+    "item_no, metric, metric_text, basis, period_type, fiscal_year, fiscal_quarter, low, high, "
+    "qualifier, unit, currency, evidence"
 )
+
+_ISSUER_TABLES = ("fundamentals_pit", "events_8k", "guidance_pit")
 
 
 class MissingTableError(RuntimeError):
@@ -146,6 +151,47 @@ class TextResult:
     char_count: int
 
 
+@dataclass(frozen=True)
+class GuidanceResult:
+    """One forward-guidance row from ``main.guidance_pit``.
+
+    ``acceptance_ts`` is the timezone-aware UTC acceptance time of the filing
+    that carried the guidance and the only thing that decides when the item was
+    known. ``source`` is ``llm`` or ``regex`` and ``extractor_version`` its
+    prompt or pattern-set version; ``item_no`` is the 1-based position within
+    the document for that source. ``metric`` is the A-45 metric enum value and
+    ``metric_text`` the document's own label. ``period_type`` is ``FY`` or ``Q``
+    with ``fiscal_year`` the fiscal year in the issuer's calendar and
+    ``fiscal_quarter`` 1-4 only for a quarter (null for ``FY``). ``low``/``high``
+    are bounds in whole units or percent points (``42.5`` means 42.5 %), with a
+    null open end; ``qualifier`` records the wording, ``unit`` is one of the
+    A-45 units and ``currency`` is null exactly for ``percent``. ``evidence`` is
+    the verbatim supporting sentence (1-500 characters).
+    """
+
+    cik: str
+    ticker: str | None
+    accession: str
+    document: str
+    acceptance_ts: datetime
+    ts_imputed: bool
+    source: str
+    extractor_version: str
+    item_no: int
+    metric: str
+    metric_text: str
+    basis: str
+    period_type: str
+    fiscal_year: int
+    fiscal_quarter: int | None
+    low: float | None
+    high: float | None
+    qualifier: str
+    unit: str
+    currency: str | None
+    evidence: str
+
+
 def _parse_timestamp(value: datetime | str, name: str) -> datetime:
     """Return ``value`` as a timezone-aware UTC datetime.
 
@@ -216,28 +262,47 @@ def _require_table(con: duckdb.DuckDBPyConnection, name: str, hint: str) -> None
         raise MissingTableError(f"{name} is missing from the database; {hint}")
 
 
+def _issuer_union(con: duckdb.DuckDBPyConnection) -> str:
+    """Return the ``UNION`` of issuer tables that exist in ``con``.
+
+    ``main.fundamentals_pit`` and ``main.events_8k`` are the v1 issuer sources;
+    ``main.guidance_pit`` joins them when a database carries the Phase 3 model.
+    A database with only some of them is supported so a guidance-only database
+    can still resolve an issuer for ``query.guidance``; when none exists the
+    fundamentals table is queried so DuckDB reports the missing table as before.
+    """
+    existing = {
+        str(row[0])
+        for row in con.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_catalog = current_database() AND table_schema = 'main'"
+        ).fetchall()
+    }
+    parts = [f"SELECT cik, ticker FROM main.{name}" for name in _ISSUER_TABLES if name in existing]
+    return " UNION ".join(parts) if parts else "SELECT cik, ticker FROM main.fundamentals_pit"
+
+
 def _resolve_cik(con: duckdb.DuckDBPyConnection, identifier: str) -> str:
     """Return the 10-character CIK for ``identifier``.
 
     All-digit strings of up to 10 characters are CIKs (zero-padded); anything
     else is a ticker, matched case-insensitively against the issuers present in
-    ``main.fundamentals_pit`` and ``main.events_8k``. Raises :class:`LookupError`
-    when no issuer matches or a ticker matches several CIKs.
+    the existing ``main`` issuer tables (``fundamentals_pit``, ``events_8k`` and
+    ``guidance_pit``). Raises :class:`LookupError` when no issuer matches or a
+    ticker matches several CIKs.
     """
     text = identifier.strip()
+    union = _issuer_union(con)
     if text.isdigit() and len(text) <= 10:
         cik = text.zfill(10)
-        row = con.execute(
-            f"SELECT cik FROM ({_ISSUER_UNION}) WHERE cik = ? LIMIT 1", [cik]
-        ).fetchone()
+        row = con.execute(f"SELECT cik FROM ({union}) WHERE cik = ? LIMIT 1", [cik]).fetchone()
         if row is None:
             raise LookupError(f"no issuer with CIK {cik}")
         return cik
     matches = [
         cast(str, row[0])
         for row in con.execute(
-            f"SELECT DISTINCT cik FROM ({_ISSUER_UNION}) "
-            "WHERE lower(ticker) = lower(?) ORDER BY cik",
+            f"SELECT DISTINCT cik FROM ({union}) WHERE lower(ticker) = lower(?) ORDER BY cik",
             [text],
         ).fetchall()
     ]
@@ -313,6 +378,32 @@ def _usd_result(row: tuple[Any, ...]) -> AsOfResult:
         unit=_usd_unit(result.unit, result.currency),
         currency="USD",
         asof_ts=_utc(row[16]),
+    )
+
+
+def _guidance_result(row: tuple[Any, ...]) -> GuidanceResult:
+    return GuidanceResult(
+        cik=row[0],
+        ticker=row[1],
+        accession=row[2],
+        document=row[3],
+        acceptance_ts=_utc(row[4]),
+        ts_imputed=row[5],
+        source=row[6],
+        extractor_version=row[7],
+        item_no=row[8],
+        metric=row[9],
+        metric_text=row[10],
+        basis=row[11],
+        period_type=row[12],
+        fiscal_year=row[13],
+        fiscal_quarter=row[14],
+        low=row[15],
+        high=row[16],
+        qualifier=row[17],
+        unit=row[18],
+        currency=row[19],
+        evidence=row[20],
     )
 
 
@@ -581,6 +672,65 @@ def filing_text(
     return [_text_result(row) for row in rows]
 
 
+def guidance(
+    identifier: str,
+    asof_ts: datetime | str,
+    *,
+    metric: str | None = None,
+    source: Literal["llm", "regex"] = "llm",
+    db: str | Path | duckdb.DuckDBPyConnection | None = None,
+) -> list[GuidanceResult]:
+    """Return the latest forward guidance known at ``asof_ts`` for one issuer.
+
+    Candidates are ``main.guidance_pit`` rows of ``identifier`` with
+    ``acceptance_ts <= asof_ts`` and the requested ``source`` (``llm`` or
+    ``regex``); per ``(metric, period_type, fiscal_year, fiscal_quarter)`` the
+    row with the greatest ``acceptance_ts`` is kept, with ties broken by
+    ascending ``accession`` then ``item_no``. Results are ordered by
+    ``(metric, period_type, fiscal_year, fiscal_quarter)``. ``identifier`` is a
+    ticker or a CIK (digits, zero-padded), matched case-insensitively for
+    tickers; ``asof_ts`` accepts an aware datetime or an ISO-8601 string with
+    ``Z`` or an offset. ``metric`` optionally keeps only rows of that A-45
+    metric (an unknown metric returns an empty list). Timestamps are
+    timezone-aware UTC and values are in each row's ``unit``. Raises
+    :class:`LookupError` for an unknown or ambiguous identifier,
+    :class:`ValueError` for an unsupported ``source``, malformed timestamps or
+    naive timestamps (no timezone), and :class:`MissingTableError` when the
+    database has no ``main.guidance_pit`` (a database built before guidance
+    storage). Opens a read-only connection unless a connection is passed.
+    """
+    if source not in ("llm", "regex"):
+        raise ValueError(f"source must be 'llm' or 'regex'; got {source!r}")
+    asof_utc = _parse_timestamp(asof_ts, "asof_ts")
+    with _connect(db) as con:
+        _require_table(
+            con,
+            _GUIDANCE_TABLE,
+            "guidance reads the Phase 3 guidance model of decision A-45, which a "
+            "database built before guidance storage does not have; rebuild it with "
+            "`edgarpit build`",
+        )
+        cik = _resolve_cik(con, identifier)
+        sql = (
+            f"SELECT {_GUIDANCE_COLUMNS} FROM main.guidance_pit "
+            "WHERE cik = ? AND source = ? AND acceptance_ts <= ?"
+        )
+        params: list[Any] = [cik, source, asof_utc]
+        if metric is not None:
+            sql += " AND metric = ?"
+            params.append(metric)
+        sql += """
+            QUALIFY row_number() OVER (
+                PARTITION BY metric, period_type, fiscal_year, fiscal_quarter
+                ORDER BY acceptance_ts DESC, accession ASC, item_no ASC
+            ) = 1
+            ORDER BY metric, period_type, fiscal_year, fiscal_quarter,
+                     acceptance_ts DESC, accession ASC, item_no ASC
+        """
+        rows = con.execute(sql, params).fetchall()
+    return [_guidance_result(row) for row in rows]
+
+
 def issuers(
     *,
     db: str | Path | duckdb.DuckDBPyConnection | None = None,
@@ -593,8 +743,9 @@ def issuers(
     unless a connection is passed.
     """
     with _connect(db) as con:
+        union = _issuer_union(con)
         rows = con.execute(
-            f"SELECT cik, ticker FROM ({_ISSUER_UNION}) ORDER BY ticker NULLS LAST, cik"
+            f"SELECT cik, ticker FROM ({union}) ORDER BY ticker NULLS LAST, cik"
         ).fetchall()
     return [(row[0], row[1]) for row in rows]
 

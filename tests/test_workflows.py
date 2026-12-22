@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from edgarpit import __version__
-from edgarpit.export import EXPORTS, PHASE2_EXPORTS
+from edgarpit.export import EXPORTS, PHASE2_EXPORTS, PHASE3_EXPORTS
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 REFRESH_PATH = WORKFLOW_DIR / "refresh.yml"
@@ -510,14 +510,14 @@ def test_release_assembles_every_documented_asset() -> None:
 
 
 def test_release_notes_list_every_exported_asset() -> None:
-    """The notes name all eight tables the export writes, and invent none.
+    """The notes name all nine tables the export writes, and invent none.
 
     The list is pinned against ``edgarpit.export`` rather than against a copy,
     so adding a table to the release without describing it fails here.
     """
     notes = step_named(RELEASE_PATH, "Assemble the release assets")["run"]
-    tables = [table.name for table in EXPORTS + PHASE2_EXPORTS]
-    assert len(tables) == 8
+    tables = [table.name for table in EXPORTS + PHASE2_EXPORTS + PHASE3_EXPORTS]
+    assert len(tables) == 9
     for table in tables:
         assert f"- {table}.parquet - " in notes, table
     for asset in (

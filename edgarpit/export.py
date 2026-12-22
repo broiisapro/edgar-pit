@@ -5,17 +5,19 @@
 ``facts_raw``) plus ``manifest.json``. The Phase 2 tables ship in the same
 release when the database holds them (decisions A-32 and A-38):
 ``fundamentals_pit_usd`` and ``filings_text`` from schema ``main`` and
-``fx_daily`` from schema ``raw``. A v1.0.0 database has none of the three and
-exports exactly the five Phase 1 files.
+``fx_daily`` from schema ``raw``. The Phase 3 table ships when the database
+holds it (decision A-50): ``guidance`` from ``main.guidance_pit``. A v1.0.0
+database has none of them and exports exactly the five Phase 1 files.
 
 It also writes the slim ``explorer.duckdb`` for the hosted explorer (decision
 A-51): the ``main`` tables and views the explorer and query layer read
 (``fundamentals_pit``, ``fundamentals_pit_usd``, ``ratios_pit``, ``events_8k``,
-``filings``, ``filings_text`` and the ``universe`` table they draw issuer
-metadata from), materialised as ordinary tables in schema ``main`` and with no
-``raw`` tables. The materialised tables are optional one by one, so a database
-without the Phase 2 models still yields an explorer database it can read. Its
-name, size in bytes, SHA-256 and table list are recorded under
+``filings``, ``filings_text``, the ``universe`` table they draw issuer metadata
+from and ``guidance_pit`` when the database carries it), materialised as
+ordinary tables in schema ``main`` and with no ``raw`` tables. The
+materialised tables are optional one by one, so a database without the Phase 2
+or Phase 3 models still yields an explorer database it can read. Its name, size
+in bytes, SHA-256 and table list are recorded under
 ``explorer_database`` in ``manifest.json``.
 
 - every file is written with ``COPY ... ORDER BY`` over the table's key
@@ -136,6 +138,17 @@ PHASE2_EXPORTS: tuple[ExportTable, ...] = (
     ExportTable(name="fx_daily", source="raw.fx_daily", order_by="series, rate_date"),
 )
 
+# The Phase 3 guidance table (decision A-50). It is written only when the
+# database has the model, so a database without guidance storage keeps its
+# exact earlier release.
+PHASE3_EXPORTS: tuple[ExportTable, ...] = (
+    ExportTable(
+        name="guidance",
+        source="main.guidance_pit",
+        order_by="cik, accession, document, source, item_no",
+    ),
+)
+
 
 @dataclass(frozen=True)
 class ExplorerTable:
@@ -198,6 +211,12 @@ EXPLORER_TABLES: tuple[ExplorerTable, ...] = (
         name="universe",
         sources=("main.universe", "raw.universe"),
         order_by="cik, ticker",
+        optional=True,
+    ),
+    ExplorerTable(
+        name="guidance_pit",
+        sources=("main.guidance_pit",),
+        order_by="cik, accession, document, source, item_no",
         optional=True,
     ),
 )
@@ -558,8 +577,10 @@ def export_release(
     database overwrites the files byte-for-byte identically. Each table in
     :data:`PHASE2_EXPORTS` is added when a table or view of that name exists in
     the database (``main.fundamentals_pit_usd``, ``main.filings_text``,
-    ``raw.fx_daily``), so a v1.0.0 database exports the same five files as
-    before and a Phase 2 database ships all eight. A table that is absent is
+    ``raw.fx_daily``) and :data:`PHASE3_EXPORTS` when ``main.guidance_pit``
+    exists (``guidance.parquet``), so a v1.0.0 database exports the same five
+    files as before, a Phase 2 database ships eight and a Phase 3 database
+    ships nine. A table that is absent is
     skipped and no file of its name is written; files from an earlier export
     into the same directory are left in place, so export into a fresh
     directory and treat ``manifest.json`` as the list of what the release
@@ -599,6 +620,7 @@ def export_release(
         fetch_range = None
     tables = list(EXPORTS)
     tables.extend(table for table in PHASE2_EXPORTS if _table_exists(con, table.source))
+    tables.extend(table for table in PHASE3_EXPORTS if _table_exists(con, table.source))
     entries: list[FileEntry] = []
     for table in tables:
         target = out / f"{table.name}.parquet"
