@@ -1,13 +1,13 @@
 """Pandera schemas for the DuckDB ``raw`` staging tables.
 
-This module is the executable form of the staging contract (section 6 of
-``docs/architecture.md``): the column names, order, dtypes and nullability of
-the five tables the loader writes — ``raw.filings``, ``raw.events_8k``,
-``raw.facts_raw``, ``raw.filings_text`` and ``raw.fx_daily``. ``SCHEMAS``,
-``COLUMNS``, ``DUCKDB_TYPES`` and ``duckdb_ddl`` exist so that
-``load.load_tables`` and the development database builder create exactly the
-tables these schemas validate, and so that ``tests/fixtures/staging`` mirrors
-them one CSV per table.
+This module is the executable form of the staging contract (section 6 and
+section 13 of ``docs/architecture.md``): the column names, order, dtypes and
+nullability of the six tables the loader writes — ``raw.filings``,
+``raw.events_8k``, ``raw.facts_raw``, ``raw.filings_text``, ``raw.fx_daily``
+and ``raw.guidance``. ``SCHEMAS``, ``COLUMNS``, ``DUCKDB_TYPES`` and
+``duckdb_ddl`` exist so that ``load.load_tables`` and the development database
+builder create exactly the tables these schemas validate, and so that
+``tests/fixtures/staging`` mirrors them one CSV per table.
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ SECTION_PATTERN = rf"^(\d{{1,2}}\.\d{{2}}|{UNSEGMENTED})$"
 FX_SOURCES = ["valet"]
 
 # Guidance records (decision A-45): forward-guidance items extracted from press
-# releases. The schema is frozen here; it joins
-# ``SCHEMAS``/``COLUMNS``/``DUCKDB_TYPES`` together with
-# ``tests/fixtures/staging`` when the storage model is added.
+# releases. The schema and column lists join ``SCHEMAS``/``COLUMNS``/
+# ``DUCKDB_TYPES`` and ``tests/fixtures/staging/guidance.csv`` like the other
+# staging tables.
 GUIDANCE_SOURCES = ["llm", "regex"]
 GUIDANCE_METRICS = [
     "revenue",
@@ -259,10 +259,9 @@ class GuidanceSchema(pa.DataFrameModel):
         unique = ("accession", "document", "source", "item_no")
 
 
-# ``raw.guidance`` column list and DuckDB types (decision A-45). They move into
-# ``COLUMNS`` and ``DUCKDB_TYPES`` together with the other staging tables when
-# the storage model is added; until then they live next to the schema so
-# consumers can already build and query the table.
+# ``raw.guidance`` column list and DuckDB types (decision A-45). They are the
+# same contract entries as ``COLUMNS["guidance"]`` and
+# ``DUCKDB_TYPES["guidance"]`` below.
 GUIDANCE_COLUMNS: list[str] = [
     "cik",
     "accession",
@@ -316,6 +315,7 @@ SCHEMAS: dict[str, type[pa.DataFrameModel]] = {
     "facts_raw": FactsRawSchema,
     "filings_text": FilingsTextSchema,
     "fx_daily": FxDailySchema,
+    "guidance": GuidanceSchema,
 }
 
 COLUMNS: dict[str, list[str]] = {
@@ -379,6 +379,7 @@ COLUMNS: dict[str, list[str]] = {
         "known_at",
         "source",
     ],
+    "guidance": GUIDANCE_COLUMNS,
 }
 
 DUCKDB_TYPES: dict[str, dict[str, str]] = {
@@ -442,6 +443,7 @@ DUCKDB_TYPES: dict[str, dict[str, str]] = {
         "known_at": "TIMESTAMPTZ",
         "source": "VARCHAR",
     },
+    "guidance": GUIDANCE_DUCKDB_TYPES,
 }
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

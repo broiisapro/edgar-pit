@@ -637,6 +637,69 @@ def test_staging_fx_daily_is_the_bank_of_canada_series() -> None:
         assert row["known_at"] == expected.strftime("%Y-%m-%dT%H:%M:%SZ"), row
 
 
+def staged_document_text(accession: str, document: str) -> str:
+    rows = [
+        row
+        for row in read_staging_rows("filings_text")
+        if row["accession"] == accession
+        and row["document"] == document
+        and row["doc_type"] == "EX-99.1"
+    ]
+    assert rows, f"no EX-99.1 text for {accession} {document}"
+    rows.sort(key=lambda row: (int(row["section_order"]), row["section"]))
+    return "\n\n".join(row["text"] for row in rows)
+
+
+def test_staging_guidance_rows_name_staged_filings_and_text() -> None:
+    """Every staged guidance row belongs to a staged filing and its EX-99.1 text."""
+    filings = {row["accession"]: row for row in read_staging_rows("filings")}
+    rows = read_staging_rows("guidance")
+    assert rows
+    keys = [(row["accession"], row["document"], row["source"], row["item_no"]) for row in rows]
+    assert len(keys) == len(set(keys))
+    for row in rows:
+        filing = filings[row["accession"]]
+        assert row["cik"] == filing["cik"], row
+        assert row["acceptance_ts"] == filing["acceptance_ts"], row
+        assert row["ts_imputed"] == filing["ts_imputed"], row
+        text = staged_document_text(row["accession"], row["document"])
+        assert row["evidence"] in text, row
+        assert 1 <= len(row["evidence"]) <= 500, row
+        if row["source"] == "llm":
+            assert row["extractor_version"] == "prompt-v1", row
+        else:
+            assert row["extractor_version"] == "regex-v1", row
+        if row["period_type"] == "FY":
+            assert row["fiscal_quarter"] == "", row
+        else:
+            assert row["fiscal_quarter"] in {"1", "2", "3", "4"}, row
+
+
+def test_staging_guidance_regex_rows_equal_the_regex_baseline() -> None:
+    from edgarpit.guidance.llm_extract import PROMPT_VERSION, DocContext
+    from edgarpit.guidance.regex_extract import extract_regex
+
+    text = staged_document_text("0000320193-25-000071", "aapl-20250731ex991.htm")
+    acceptance = datetime(2025, 7, 31, 20, 30, 25, tzinfo=UTC)
+    ctx = DocContext(
+        cik="0000320193",
+        accession="0000320193-25-000071",
+        document="aapl-20250731ex991.htm",
+        acceptance_ts=acceptance,
+        ts_imputed=False,
+        fiscal_year_end_month=9,
+        document_date=acceptance.astimezone(ZoneInfo("America/New_York")).date(),
+    )
+    expected = extract_regex(text, ctx).sort("item_no")
+    staged = read_staging_csv("guidance")
+    regex_rows = staged.filter(staged["source"] == "regex").sort("item_no")
+    assert regex_rows.height == expected.height
+    assert regex_rows.select(expected.columns).equals(expected)
+    llm_rows = staged.filter(staged["source"] == "llm")
+    assert llm_rows.height == 1
+    assert llm_rows["extractor_version"].to_list() == [PROMPT_VERSION]
+
+
 def read_filing_acceptance(accession: str) -> str:
     rows = [row for row in read_staging_rows("filings") if row["accession"] == accession]
     assert len(rows) == 1, accession

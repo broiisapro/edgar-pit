@@ -103,6 +103,7 @@ def load_staging(con: duckdb.DuckDBPyConnection) -> dict[str, pl.DataFrame]:
         facts_raw=frames["facts_raw"],
         filings_text=frames["filings_text"],
         fx_daily=frames["fx_daily"],
+        guidance=frames["guidance"],
     )
     return frames
 
@@ -118,6 +119,7 @@ def test_staging_round_trip(tmp_path: Path) -> None:
             facts_raw=frames["facts_raw"],
             filings_text=frames["filings_text"],
             fx_daily=frames["fx_daily"],
+            guidance=frames["guidance"],
         )
         assert con.execute("SELECT current_setting('TimeZone')").fetchone() == ("UTC",)
         for table, frame in frames.items():
@@ -147,6 +149,7 @@ def test_load_tables_replaces_previous_contents(tmp_path: Path) -> None:
         assert con.execute("SELECT count(*) FROM raw.facts_raw").fetchone() == (0,)
         assert con.execute("SELECT count(*) FROM raw.filings_text").fetchone() == (0,)
         assert con.execute("SELECT count(*) FROM raw.fx_daily").fetchone() == (0,)
+        assert con.execute("SELECT count(*) FROM raw.guidance").fetchone() == (0,)
         restored = con.execute("SELECT * FROM raw.filings").pl().cast(frame_schema("filings"))
         assert restored.sort("accession").equals(subset.sort("accession"))
     finally:
@@ -165,6 +168,7 @@ def test_invalid_frame_is_rejected_with_nothing_written(tmp_path: Path) -> None:
                 facts_raw=empty_frame("facts_raw"),
                 filings_text=empty_frame("filings_text"),
                 fx_daily=empty_frame("fx_daily"),
+                guidance=empty_frame("guidance"),
             )
 
         assert raw_table_names(con) == set()
@@ -186,6 +190,7 @@ def test_invalid_frame_leaves_previous_tables_untouched(tmp_path: Path) -> None:
                 facts_raw=bad_facts,
                 filings_text=frames["filings_text"],
                 fx_daily=frames["fx_daily"],
+                guidance=frames["guidance"],
             )
 
         count = con.execute("SELECT count(*) FROM raw.facts_raw").fetchone()
@@ -194,6 +199,45 @@ def test_invalid_frame_leaves_previous_tables_untouched(tmp_path: Path) -> None:
             "SELECT count(*) FROM raw.facts_raw WHERE taxonomy = 'XYZ'"
         ).fetchone()
         assert taxonomy == (0,)
+    finally:
+        con.close()
+
+
+def test_invalid_guidance_frame_is_rejected_with_nothing_written(tmp_path: Path) -> None:
+    con = connect(tmp_path)
+    try:
+        bad_guidance = staging_frame("guidance").with_columns(pl.lit("human").alias("source"))
+        with pytest.raises(SchemaError):
+            load_tables(
+                con,
+                filings=empty_frame("filings"),
+                events_8k=empty_frame("events_8k"),
+                facts_raw=empty_frame("facts_raw"),
+                filings_text=empty_frame("filings_text"),
+                fx_daily=empty_frame("fx_daily"),
+                guidance=bad_guidance,
+            )
+
+        assert raw_table_names(con) == set()
+    finally:
+        con.close()
+
+
+def test_guidance_staging_round_trip(tmp_path: Path) -> None:
+    con = connect(tmp_path)
+    try:
+        frames = load_staging(con)
+        restored = con.execute("SELECT * FROM raw.guidance").pl().select(frames["guidance"].columns)
+        restored = restored.cast(frame_schema("guidance"))
+        assert restored.sort(frames["guidance"].columns).equals(
+            frames["guidance"].sort(frames["guidance"].columns)
+        )
+        assert con.execute("SELECT count(*) FROM raw.guidance WHERE source = 'llm'").fetchone() == (
+            1,
+        )
+        assert con.execute(
+            "SELECT count(*) FROM raw.guidance WHERE source = 'regex'"
+        ).fetchone() == (3,)
     finally:
         con.close()
 
@@ -402,6 +446,7 @@ def test_build_from_raw_writes_build_info_next_to_the_database(tmp_path: Path) -
     assert {"main.fundamentals_pit", "main.ratios_pit", "main.events_8k", "main.filings"} <= set(
         info["tables"]
     )
+    assert {"raw.guidance", "main.guidance_pit"} <= set(info["tables"])
 
 
 def test_build_universe_is_the_cached_issuers_with_their_tickers(tmp_path: Path) -> None:
@@ -453,7 +498,9 @@ def test_a_phase1_cache_builds_with_the_phase2_tables_empty(tmp_path: Path) -> N
         con.execute("SET TimeZone='UTC'")
         assert con.execute("SELECT count(*) FROM raw.filings_text").fetchone() == (0,)
         assert con.execute("SELECT count(*) FROM raw.fx_daily").fetchone() == (0,)
+        assert con.execute("SELECT count(*) FROM raw.guidance").fetchone() == (0,)
         assert con.execute("SELECT count(*) FROM main.filings_text").fetchone() == (0,)
+        assert con.execute("SELECT count(*) FROM main.guidance_pit").fetchone() == (0,)
         assert (
             con.execute("SELECT count(*) FROM main.fundamentals_pit_usd").fetchone()
             == con.execute("SELECT count(*) FROM main.fundamentals_pit").fetchone()

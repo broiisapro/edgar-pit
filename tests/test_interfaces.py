@@ -49,7 +49,8 @@ EXPECTED_SIGNATURES = {
     load.load_tables: (
         "(con: 'duckdb.DuckDBPyConnection', *, filings: 'pl.DataFrame', "
         "events_8k: 'pl.DataFrame', facts_raw: 'pl.DataFrame', "
-        "filings_text: 'pl.DataFrame', fx_daily: 'pl.DataFrame') -> 'None'"
+        "filings_text: 'pl.DataFrame', fx_daily: 'pl.DataFrame', "
+        "guidance: 'pl.DataFrame | None' = None) -> 'None'"
     ),
     load.build_from_raw: "(raw_dir: 'Path', out_dir: 'Path') -> 'Path'",
     ratios.compute_ratio: "(numerator: 'RatioInput', denominator: 'RatioInput') -> 'RatioValue'",
