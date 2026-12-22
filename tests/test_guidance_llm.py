@@ -786,3 +786,22 @@ def test_committed_reference_recordings_are_complete_and_verified() -> None:
         body = json.loads((root / row["path"]).read_text(encoding="utf-8"))
         assert set(body) == {"content", "finish_reason", "prompt_tokens", "completion_tokens"}
         assert body["finish_reason"] == "stop", row["path"]
+
+
+def test_recorder_reads_json_headers_from_the_settings_file(
+    recorder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / "settings.env"
+    env_file.write_text('LLM_EXTRA_HEADERS={"X-Session": "one"}\n', encoding="utf-8")
+    monkeypatch.delenv("LLM_EXTRA_HEADERS", raising=False)
+    seen: list[Settings] = []
+
+    def fake_record(
+        _documents: object, _root: Path, settings: Settings, **_options: object
+    ) -> object:
+        seen.append(settings)
+        return recorder.RunSummary()
+
+    monkeypatch.setattr(recorder, "record", fake_record)
+    assert recorder.main(["--set", "reference", "--env-file", str(env_file)]) == 0
+    assert seen[0].llm_extra_headers == {"X-Session": "one"}

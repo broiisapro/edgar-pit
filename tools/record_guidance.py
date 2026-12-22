@@ -22,9 +22,10 @@ Files are stored uncompressed so diffs are reviewable, with a manifest row
 each. The manifest URL is a placeholder, and a body naming the configured model
 is refused, so no provider detail is committed.
 
-Requests need the ``LLM_*`` settings in the environment::
+Requests need the ``LLM_*`` settings, from the environment or ``--env-file``
+(default ``.env``). Do not source that file in a shell: the shell strips the
+quotes that the JSON value of ``LLM_EXTRA_HEADERS`` needs::
 
-    set -a; . /path/to/.env; set +a
     uv run python tools/record_guidance.py --set reference --split dev --limit 1
     uv run python tools/record_guidance.py --set reference --split dev
     uv run edgarpit build --offline --fixtures tests/fixtures/sec --out /tmp/build
@@ -303,6 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, help="offline build for --set issuers")
     parser.add_argument("--limit", type=int, help="ask for at most this many documents")
     parser.add_argument("--workers", type=int, default=4, help="requests in flight")
+    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="settings file")
     parser.add_argument("--dry-run", action="store_true", help="send nothing")
     args = parser.parse_args(argv)
     if args.which == "issuers" and args.db is None:
@@ -314,7 +316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = record(
         documents,
         root,
-        Settings(),
+        Settings(_env_file=args.env_file),
         limit=0 if args.dry_run else args.limit,
         workers=args.workers,
     )
