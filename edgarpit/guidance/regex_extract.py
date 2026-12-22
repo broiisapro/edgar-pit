@@ -41,14 +41,14 @@ from edgarpit.guidance.normalize import (
 )
 from edgarpit.schemas import GuidanceSchema
 
-REGEX_VERSION = "regex-v1"
+REGEX_VERSION = "regex-v4"
 
 _MINUS = "\u2212"
 _DASHES = "\u2013\u2014"
 _CURRENCY = r"(?:US\$|C\$|\$|USD\b|CAD\b)"
 _SCALE = r"(?:thousands?|millions?|billions?|bn|mm|[kmb])"
 _FILLER = (
-    r"(?:between|from|in\s+the\s+range\s+of|in\s+a\s+range\s+of|range\s+of|"
+    r"(?:between|from|in\s+the\s+range\s+of|in\s+a\s+range\s+of|a\s+range\s+of|range\s+of|"
     r"ranging\s+from|to\s+be|of|at)"
 )
 _QUALIFIER = (
@@ -62,6 +62,31 @@ _LEADING_FILLER_RE = re.compile(rf"^\s*(?P<filler>{_FILLER})\b\s*", re.IGNORECAS
 _RANGE_SEPARATOR_RE = re.compile(
     rf"\s*(?:\bto\b|\band\b|\bthrough\b|[-{_DASHES}])\s*", re.IGNORECASE
 )
+_PLUS_MINUS_RE = re.compile(r"\s*,?\s*(?:\+/-|\+-|plus\s+or\s+minus|\+\s*or\s*-)\s*", re.IGNORECASE)
+_DIRECTION_RE = re.compile(
+    r"^(?:a\s+|an\s+|the\s+)?"
+    r"(?P<dir>down|decline[sd]?|decrease[sd]?|drop[sd]?|fall(?:s|ing)?|"
+    r"up|increase[sd]?|rise|rises|grow(?:th|ing)?)\b(?:\s+of)?\s*",
+    re.IGNORECASE,
+)
+_NEGATIVE_DIRECTIONS = frozenset(
+    {
+        "down",
+        "decline",
+        "declines",
+        "declined",
+        "decrease",
+        "decreases",
+        "decreased",
+        "drop",
+        "drops",
+        "dropped",
+        "fall",
+        "falls",
+        "falling",
+    }
+)
+_BULLET_RE = re.compile(r"^\s*(?:[•▪◦]|[-*](?=\s))\s*")
 _AMOUNT_TOKEN_RE = re.compile(
     rf"""
     (?<![A-Za-z0-9])
@@ -80,12 +105,16 @@ _AMOUNT_TOKEN_RE = re.compile(
 )
 
 _VERB_RE = re.compile(
-    r"\b(?:expects?|anticipates?|projects?|forecasts?|guides?|sees?)\b", re.IGNORECASE
+    r"\b(?:expects?|expecting|anticipates?|anticipating|projects?|projecting|"
+    r"forecasts?|forecasting|guides?|guiding|sees?|seeing|plans?|planning|"
+    r"targets?|targeting|estimates?|estimating)\b",
+    re.IGNORECASE,
 )
 _CONNECTOR_RE = re.compile(r"\b(?:in\s+the\s+range\s+of|to\s+be|between|of)\b", re.IGNORECASE)
-_GUIDANCE_OF_RE = re.compile(
-    rf"(?P<metric>[^.;:!?]{{1,120}}?)\s+guidance\s+(?:{_FILLER})\s+", re.IGNORECASE
+_VERBLESS_CONNECTOR_RE = re.compile(
+    r"\b(?:in\s+the\s+range\s+of|to\s+be|between|of|at|is|are)\b", re.IGNORECASE
 )
+_GUIDANCE_WORD_RE = re.compile(r"\bguidance\b", re.IGNORECASE)
 _GROWTH_RE = re.compile(
     r"(?P<metric>[A-Za-z][^.;:!?]{0,120}?)\s+(?:is|are)\s+"
     r"(?:expected|anticipated|projected|forecast(?:ed)?|estimated)\s+to\s+"
@@ -93,7 +122,7 @@ _GROWTH_RE = re.compile(
     re.IGNORECASE,
 )
 _PASSIVE_RE = re.compile(
-    r"(?P<metric>[A-Za-z][^.;:!?]{0,120}?)\s+(?:is|are)\s+"
+    r"(?P<metric>[A-Za-z][^.;:!?]{0,120}?)\s+(?:is|are)?\s*"
     r"(?:expected|anticipated|projected|forecast(?:ed)?|estimated)\s+"
     r"(?:to\s+be|to\s+range\s+from|to\s+come\s+in\s+(?:at|between)|at)\s+"
     r"(?P<rest>.+)",
@@ -104,9 +133,27 @@ _ANALYST_RE = re.compile(
     r"refinitiv|bloomberg|factset|reuters|zacks)\b",
     re.IGNORECASE,
 )
-_HISTORICAL_RE = re.compile(
-    r"\b(?:reported|posted|recorded|totaled|totalled|was|were|had|has|have|"
-    r"increased|decreased|declined|grew|rose|fell|dropped)\b",
+_PAST_RE = re.compile(
+    r"\b(?:totaled|totalled|increased|decreased|declined|grew|rose|fell|dropped)\b",
+    re.IGNORECASE,
+)
+_PAST_BE_RE = re.compile(r"\b(?:was|were)\b", re.IGNORECASE)
+_PAST_REPORT_RE = re.compile(r"\b(?:reported|posted|recorded)\b", re.IGNORECASE)
+_EXPLICIT_FULL_YEAR_RE = re.compile(
+    r"\b(?:full[-\s]?year|full\s+fiscal\s+year)\s+((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_TRAILING_PASSIVE_RE = re.compile(
+    r"(?P<metric>[A-Za-z][^.;:!?]{0,100}?)\s+"
+    r"(?P<connector>in\s+the\s+range\s+of|in\s+a\s+range\s+of|between|of|at|to\s+be)\s+"
+    r"(?P<rest>.+?)\s+(?:is|are)\s+"
+    r"(?:expected|anticipated|projected|forecast(?:ed)?|estimated)\b",
+    re.IGNORECASE,
+)
+_FORWARD_CUE_RE = re.compile(
+    r"\b(?:guidance|outlook|expects?|expecting|expected|anticipates?|anticipating|anticipated|"
+    r"projects?|projecting|projected|forecasts?|forecasting|forecasted|guides?|guiding|"
+    r"sees?|seeing|targets?|targeted|plans?|planning|will|estimates?|estimated|should)\b",
     re.IGNORECASE,
 )
 _BOILERPLATE_RE = re.compile(
@@ -119,11 +166,40 @@ _HALF_RE = re.compile(
 )
 _YEAR_IN_CONTEXT_RE = re.compile(
     r"\b(?:in|for|during|of|from|through|outlook|fiscal|year)\s+((?:19|20)\d{2})\b"
-    r"|\b((?:19|20)\d{2})\s+(?:outlook|guidance)\b",
+    r"|\b((?:19|20)\d{2})\s+(?:\w+\s+){0,3}(?:outlook|guidance|targets?|plans?)\b",
+    re.IGNORECASE,
+)
+_FISCAL_YEAR_ENDING_RE = re.compile(
+    r"\b(?:fiscal\s+year|year)\s+ending\s+"
+    r"(?:[A-Za-z]+\s+\d{1,2},?\s*)?((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_LEADING_YEAR_RE = re.compile(r"^\s*((?:19|20)\d{2})\b")
+_LEADING_QUARTER_RE = re.compile(
+    r"^\s*(?:Q\s*([1-4])|([1-4])\s*Q)\s*(?:FY\s*)?['\u2019]?((?:19|20)?\d{2})\b",
+    re.IGNORECASE,
+)
+_COMPARISON_RE = re.compile(
+    r"\b(?:compared\s+(?:to|with)|compares?\s+(?:to|with)|versus|vs\.?|"
+    r"prior[- ]year|a\s+year\s+ago|last\s+year)\b",
+    re.IGNORECASE,
+)
+_BASIS_CONTEXT_RE = re.compile(
+    r"\bon\s+an?\s+(adjusted|non[-\s]?gaap|gaap|reported)\s+basis\b",
+    re.IGNORECASE,
+)
+_LEADING_PERIOD_PREFIX_RE = re.compile(
+    r"^(?:(?:the|its|our|a|an)\s+)?"
+    r"(?:(?:full[-\s]?year|fiscal(?:\s+year)?|fy)\s*\d{2,4}|"
+    r"q[1-4](?:\s+(?:fiscal\s+)?\d{2,4})?|"
+    r"(?:first|second|third|fourth)\s+quarter(?:\s+of\s+(?:fiscal\s+)?\d{2,4})?)\b\s*",
     re.IGNORECASE,
 )
 _BARE_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9&/'\-.()]*")
+_FOOTNOTE_DIGITS_RE = re.compile(r"(?<=[A-Za-z])\d+(?:,\d+)*")
+_FOOTNOTE_PARENS_RE = re.compile(r"\(\s*\d+(?:\s*,\s*\d+)*\s*\)")
+_FOOTNOTE_MARKS_RE = re.compile(r"[*†‡]+")
 _SCALE_CONTEXT_RE = re.compile(
     r"\b(?:in|amounts?\s+in|\$\s+in)\s+(thousands?|millions?|billions?)\b",
     re.IGNORECASE,
@@ -132,6 +208,63 @@ _UNITS_NOTE_RE = re.compile(
     r"^\s*\(?\s*(?:\$\s*)?(?:in\s+)?(thousands?|millions?|billions?)"
     r"(?:\s+of\s+dollars?)?\s*\)?\s*$",
     re.IGNORECASE,
+)
+_GUIDANCE_CUE_RE = re.compile(
+    r"\b(?:guidance|outlook|expects?|expecting|expected|anticipates?|anticipating|anticipated|"
+    r"projects?|projecting|projected|forecasts?|forecasting|forecasted|guides?|guiding|sees?|"
+    r"seeing|targets?|targeted|plans?|planning|estimates?|estimated)\b",
+    re.IGNORECASE,
+)
+_LEADING_WORDS = frozenset(
+    {
+        "fiscal",
+        "year",
+        "fy",
+        "full-year",
+        "full",
+        "quarter",
+        "quarters",
+        "q1",
+        "q2",
+        "q3",
+        "q4",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "1st",
+        "2nd",
+        "3rd",
+        "4th",
+        "for",
+        "the",
+        "a",
+        "an",
+        "its",
+        "our",
+        "their",
+        "this",
+        "that",
+        "these",
+        "those",
+        "and",
+        "or",
+        "also",
+        "now",
+        "currently",
+        "still",
+        "reported",
+        "consolidated",
+        "expected",
+        "estimated",
+        "updated",
+        "revised",
+        "prior",
+        "previous",
+        "original",
+        "approximately",
+        "about",
+    }
 )
 _TRIM_PUNCTUATION = " \t\r\n,;:-"
 
@@ -185,6 +318,11 @@ _GUIDANCE_SCHEMA: dict[str, Any] = {
 }
 
 
+def _strip_bullet(text: str) -> str:
+    """Remove a leading bullet marker while keeping the rest of the line."""
+    return _BULLET_RE.sub("", text, count=1).strip()
+
+
 def _iter_units(text: str) -> list[_Unit]:
     """Split text into prose sentences and tab-flattened table lines in order."""
     units: list[_Unit] = []
@@ -192,7 +330,7 @@ def _iter_units(text: str) -> list[_Unit]:
         stripped = raw_line.strip()
         if not stripped:
             continue
-        if "\t" in raw_line:
+        if "\t" in raw_line and _BULLET_RE.match(raw_line) is None:
             units.append(_Unit(text=raw_line.strip(), is_table=True))
             continue
         for part in re.split(r"(?<=[.!?])\s+", stripped):
@@ -254,9 +392,16 @@ def _detect_scale(text: str) -> str | None:
 
 def _is_guarded(text: str) -> bool:
     """True for analyst/consensus, historical or boilerplate sentences."""
-    return bool(
-        _ANALYST_RE.search(text) or _HISTORICAL_RE.search(text) or _BOILERPLATE_RE.search(text)
-    )
+    if _ANALYST_RE.search(text) or _BOILERPLATE_RE.search(text):
+        return True
+    if _PAST_BE_RE.search(text):
+        return True
+    has_forward_cue = bool(_FORWARD_CUE_RE.search(text))
+    if _PAST_RE.search(text) and not has_forward_cue:
+        return True
+    if _COMPARISON_RE.search(text) and not has_forward_cue:
+        return True
+    return bool(_PAST_REPORT_RE.search(text) and not has_forward_cue)
 
 
 def _period_from_text(text: str, ctx: DocContext) -> PeriodRef | None:
@@ -269,7 +414,18 @@ def _period_from_text(text: str, ctx: DocContext) -> PeriodRef | None:
         document_date=ctx.document_date,
     )
     if period is not None:
+        if period.period_type == "Q":
+            full_year = _EXPLICIT_FULL_YEAR_RE.search(text)
+            if full_year is not None:
+                return PeriodRef(period_type="FY", fiscal_year=int(full_year.group(1)))
         return period
+    ending = _FISCAL_YEAR_ENDING_RE.search(text)
+    if ending is not None:
+        return parse_period(
+            f"fiscal {ending.group(1)}",
+            fiscal_year_end_month=ctx.fiscal_year_end_month,
+            document_date=ctx.document_date,
+        )
     match = _YEAR_IN_CONTEXT_RE.search(text)
     if match is None:
         return None
@@ -281,43 +437,108 @@ def _period_from_text(text: str, ctx: DocContext) -> PeriodRef | None:
     )
 
 
-def _extract_metric_label(fragment: str) -> _MetricInfo | None:
+def _period_from_table_label(text: str, ctx: DocContext) -> PeriodRef | None:
+    """Parse a leading year or quarter-year from a table row or heading."""
+    year_match = _LEADING_YEAR_RE.match(text)
+    if year_match is not None:
+        return parse_period(
+            f"fiscal {year_match.group(1)}",
+            fiscal_year_end_month=ctx.fiscal_year_end_month,
+            document_date=ctx.document_date,
+        )
+    quarter_match = _LEADING_QUARTER_RE.match(text)
+    if quarter_match is not None:
+        quarter = int(quarter_match.group(1) or quarter_match.group(2))
+        year_text = quarter_match.group(3)
+        year = 2000 + int(year_text) if len(year_text) == 2 else int(year_text)
+        if 1 <= quarter <= 4:
+            return PeriodRef(period_type="Q", fiscal_year=year, fiscal_quarter=quarter)
+    return None
+
+
+def _apply_basis_context(metric: _MetricInfo, sentence: str) -> _MetricInfo:
+    """Apply an explicit ``on a ... basis`` phrase to a metric's basis."""
+    if re.search(r",\s*or\s+[$C]?\d", sentence, re.IGNORECASE):
+        return metric
+    markers = {match.group(1).lower() for match in _BASIS_CONTEXT_RE.finditer(sentence)}
+    if len(markers) != 1:
+        return metric
+    marker = next(iter(markers))
+    if marker in ("adjusted", "non-gaap", "non gaap", "nongaap"):
+        if metric.basis == "non_gaap":
+            return metric
+        prefix = "adjusted "
+    elif marker in ("gaap", "reported"):
+        if metric.basis == "gaap":
+            return metric
+        prefix = "GAAP "
+    else:
+        return metric
+    adjusted_metric, adjusted_basis = normalize_metric(prefix + metric.metric_text)
+    if adjusted_metric == "other":
+        return metric
+    return _MetricInfo(
+        metric_text=metric.metric_text,
+        metric=adjusted_metric,
+        basis=adjusted_basis,
+    )
+
+
+def _clean_metric_candidate(candidate: str) -> str:
+    """Strip footnote markers and descriptive words from a label candidate."""
+    cleaned = _FOOTNOTE_DIGITS_RE.sub("", candidate)
+    cleaned = _FOOTNOTE_PARENS_RE.sub(" ", cleaned)
+    cleaned = _FOOTNOTE_MARKS_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(_TRIM_PUNCTUATION)
+    cleaned = re.sub(
+        r"\s+(?:range|outlook|guidance|estimates?|view)\s*$", "", cleaned, flags=re.IGNORECASE
+    )
+    return cleaned.strip(_TRIM_PUNCTUATION)
+
+
+def _normalized_suffix(fragment: str, start: int, tokens: list[re.Match[str]]) -> str:
+    """Return the cleaned label of ``tokens[start:]`` within ``fragment``."""
+    return _clean_metric_candidate(fragment[tokens[start].start() : tokens[-1].end()])
+
+
+def _is_leading_token(token: str) -> bool:
+    """Whether a token may precede a metric label (period, determiner, year)."""
+    lower = token.lower()
+    if lower in _LEADING_WORDS or lower.isdigit():
+        return True
+    return bool(re.fullmatch(r"(?:fy|[1-4]q|q[1-4])['\u2019]?\d{2,4}", lower))
+
+
+def _extract_metric_label(
+    fragment: str, *, allow_other: bool = False, strict_prefix: bool = False
+) -> _MetricInfo | None:
     """Return the longest recognised metric suffix of a label fragment."""
     tokens = list(_WORD_TOKEN_RE.finditer(fragment))
+    fallback: _MetricInfo | None = None
     for start in range(len(tokens)):
+        if strict_prefix and start > 0:
+            previous = tokens[start - 1].group(0)
+            if not _is_leading_token(previous):
+                break
         first = tokens[start].group(0).lower()
-        if (
-            first
-            in {
-                "fiscal",
-                "year",
-                "fy",
-                "full-year",
-                "full",
-                "q1",
-                "q2",
-                "q3",
-                "q4",
-                "first",
-                "second",
-                "third",
-                "fourth",
-                "1st",
-                "2nd",
-                "3rd",
-                "4th",
-            }
-            or first.isdigit()
-        ):
+        if first in _LEADING_WORDS or first.isdigit():
             continue
-        candidate = fragment[tokens[start].start() : tokens[-1].end()].strip(_TRIM_PUNCTUATION)
-        candidate = re.sub(r"\s*\([A-Za-z0-9]{1,3}\)$", "", candidate).strip()
+        if len(tokens) - start > 12:
+            continue
+        candidate = _normalized_suffix(fragment, start, tokens)
         if not candidate:
             continue
-        metric, basis = normalize_metric(candidate)
-        if metric != "other":
-            return _MetricInfo(metric_text=candidate, metric=metric, basis=basis)
-    return None
+        candidate = re.sub(r"\s*\([A-Za-z0-9]{1,3}\)$", "", candidate).strip()
+        variants = [candidate]
+        if candidate.lower().startswith("total "):
+            variants.append(candidate[6:].strip())
+        for variant in variants:
+            metric, basis = normalize_metric(variant)
+            if metric != "other":
+                return _MetricInfo(metric_text=variant, metric=metric, basis=basis)
+            if allow_other and fallback is None:
+                fallback = _MetricInfo(metric_text=variant, metric=metric, basis=basis)
+    return fallback
 
 
 def _normalize_token(
@@ -373,6 +594,7 @@ def _parse_value_expression(
     if not working:
         return None
     qualifier_kind: str | None = None
+    negative_direction = False
     while True:
         match = _LEADING_QUALIFIER_RE.match(working)
         if match is not None:
@@ -384,6 +606,12 @@ def _parse_value_expression(
         if match is not None:
             working = working[match.end() :]
             continue
+        match = _DIRECTION_RE.match(working)
+        if match is not None:
+            if match.group("dir").lower() in _NEGATIVE_DIRECTIONS:
+                negative_direction = True
+            working = working[match.end() :]
+            continue
         break
     if not working:
         return None
@@ -392,22 +620,31 @@ def _parse_value_expression(
         return None
     leftover = working[first.end() :]
     second: re.Match[str] | None = None
-    separator = _RANGE_SEPARATOR_RE.match(leftover)
+    plus_minus = False
+    separator = _PLUS_MINUS_RE.match(leftover)
     if separator is not None:
         after = leftover[separator.end() :]
-        while True:
-            match = _LEADING_QUALIFIER_RE.match(after)
-            if match is not None:
-                after = after[match.end() :]
-                continue
-            match = _LEADING_FILLER_RE.match(after)
-            if match is not None:
-                after = after[match.end() :]
-                continue
-            break
         candidate_second = _AMOUNT_TOKEN_RE.match(after)
         if candidate_second is not None:
             second = candidate_second
+            plus_minus = True
+    if second is None:
+        separator = _RANGE_SEPARATOR_RE.match(leftover)
+        if separator is not None:
+            after = leftover[separator.end() :]
+            while True:
+                match = _LEADING_QUALIFIER_RE.match(after)
+                if match is not None:
+                    after = after[match.end() :]
+                    continue
+                match = _LEADING_FILLER_RE.match(after)
+                if match is not None:
+                    after = after[match.end() :]
+                    continue
+                break
+            candidate_second = _AMOUNT_TOKEN_RE.match(after)
+            if candidate_second is not None:
+                second = candidate_second
     tokens = [first] if second is None else [first, second]
 
     currencies: list[str] = []
@@ -467,15 +704,28 @@ def _parse_value_expression(
         bounds.append(bound)
 
     if second is not None:
-        low, unit_low, currency_low = bounds[0]
-        high, unit_high, currency_high = bounds[1]
+        first_amount, unit_low, currency_low = bounds[0]
+        second_amount, unit_high, currency_high = bounds[1]
         if (unit_low, currency_low) != (unit_high, currency_high):
             return None
+        if plus_minus:
+            return (
+                first_amount - second_amount,
+                first_amount + second_amount,
+                "range",
+                unit_low,
+                currency_low,
+            )
+        low, high = first_amount, second_amount
+        if negative_direction:
+            low, high = -low, -high
         if low > high:
             low, high = high, low
         return (low, high, "range", unit_low, currency_low)
 
     amount, unit, currency = bounds[0]
+    if negative_direction:
+        amount = -amount
     if qualifier_kind is None:
         qualifier_match = _QUALIFIER_RE.search(value_text)
         if qualifier_match is not None:
@@ -496,8 +746,9 @@ def _candidate_from_parts(
     evidence: str,
 ) -> _Candidate:
     low, high, qualifier, unit, currency = parsed
+    adjusted_metric = _apply_basis_context(metric, evidence)
     return _Candidate(
-        metric=metric,
+        metric=adjusted_metric,
         period=period,
         low=low,
         high=high,
@@ -508,57 +759,150 @@ def _candidate_from_parts(
     )
 
 
-def _extract_prose(sentence: str, ctx: DocContext) -> _Candidate | None:
-    """Match the prose guidance shapes in one sentence."""
-    if _is_guarded(sentence):
-        return None
-    period = _period_from_text(sentence, ctx)
-    if period is None:
-        return None
+def _plausible_verbless_prefix(prefix: str) -> bool:
+    """Whether text before a verbless connector looks like a metric label."""
+    text = prefix.strip()
+    if not text:
+        return False
+    if len(_WORD_TOKEN_RE.findall(text)) > 10:
+        return False
+    return not re.search(r"[$%]|\b\d{2,}\b", text)
 
-    for verb in _VERB_RE.finditer(sentence):
-        clause = sentence[verb.end() :]
-        connector = _CONNECTOR_RE.search(clause)
+
+_GUIDANCE_LINK_RE = re.compile(
+    r"^\s*(?:is|are|was|were|has|have|had|been|now|will\s+be|to\s+be|expected\s+to\s+be|"
+    r"remains?|stays?|increased|raised|lowered|reduced|cut|updated|revised|reaffirmed|"
+    r"maintained|narrowed|at|of|between|in\s+the\s+range\s+of|in\s+a\s+range\s+of|"
+    r"range\s+of|for)\b\s*",
+    re.IGNORECASE,
+)
+
+
+def _guidance_clause(
+    parse_text: str,
+    *,
+    metric_allow_other: bool,
+    sentence: str,
+) -> tuple[_MetricInfo, tuple[float | None, float | None, str, str, str | None]] | None:
+    """Extract a ``guidance`` clause with the metric before or after the word."""
+    for word in _GUIDANCE_WORD_RE.finditer(parse_text):
+        left = parse_text[: word.start()]
+        left_tokens = _WORD_TOKEN_RE.findall(left)
+        metric = None
+        if len(left_tokens) <= 10 and not re.search(r"[$%]", left):
+            metric = _extract_metric_label(left, allow_other=metric_allow_other)
+        if metric is not None:
+            right = parse_text[word.end() :]
+            while True:
+                match = _GUIDANCE_LINK_RE.match(right)
+                if match is None:
+                    match = _LEADING_PERIOD_PREFIX_RE.match(right)
+                if match is None:
+                    break
+                right = right[match.end() :]
+            parsed = _parse_value_expression(right, metric=metric.metric, sentence=sentence)
+            if parsed is not None:
+                return (metric, parsed)
+        right_after = parse_text[word.end() :]
+        for_match = re.match(r"\s*(?:for|on)\s+(?P<rest>.+)", right_after, re.IGNORECASE)
+        if for_match is None:
+            continue
+        fragment = for_match.group("rest")
+        connector = _CONNECTOR_RE.search(fragment)
         if connector is None:
             continue
-        metric = _extract_metric_label(clause[: connector.start()])
+        metric = _extract_metric_label(
+            fragment[: connector.start()], allow_other=metric_allow_other
+        )
         if metric is None:
             continue
         parsed = _parse_value_expression(
-            clause[connector.end() :], metric=metric.metric, sentence=sentence
+            fragment[connector.end() :], metric=metric.metric, sentence=sentence
+        )
+        if parsed is not None:
+            return (metric, parsed)
+    return None
+
+
+def _extract_prose(
+    sentence: str,
+    ctx: DocContext,
+    *,
+    fallback_period: PeriodRef | None = None,
+    allow_verbless: bool = False,
+    allow_other: bool = False,
+) -> _Candidate | None:
+    """Match the prose guidance shapes in one sentence."""
+    parse_text = _strip_bullet(sentence)
+    if not parse_text or _is_guarded(parse_text):
+        return None
+    period = _period_from_text(parse_text, ctx) or fallback_period
+    if period is None:
+        return None
+
+    for verb in _VERB_RE.finditer(parse_text):
+        clause = parse_text[verb.end() :]
+        connector = _CONNECTOR_RE.search(clause)
+        if connector is None:
+            continue
+        metric = _extract_metric_label(clause[: connector.start()], allow_other=allow_other)
+        if metric is None:
+            continue
+        parsed = _parse_value_expression(
+            clause[connector.end() :], metric=metric.metric, sentence=parse_text
         )
         if parsed is not None:
             return _candidate_from_parts(metric, period, parsed, sentence)
 
-    guidance_match = _GUIDANCE_OF_RE.search(sentence)
-    if guidance_match is not None:
-        metric = _extract_metric_label(guidance_match.group("metric"))
-        if metric is not None:
-            parsed = _parse_value_expression(
-                sentence[guidance_match.end() :], metric=metric.metric, sentence=sentence
-            )
-            if parsed is not None:
-                return _candidate_from_parts(metric, period, parsed, sentence)
+    guided = _guidance_clause(parse_text, metric_allow_other=allow_other, sentence=parse_text)
+    if guided is not None:
+        return _candidate_from_parts(guided[0], period, guided[1], sentence)
 
-    growth_match = _GROWTH_RE.search(sentence)
+    growth_match = _GROWTH_RE.search(parse_text)
     if growth_match is not None:
-        metric = _extract_metric_label(growth_match.group("metric"))
+        metric = _extract_metric_label(growth_match.group("metric"), allow_other=allow_other)
         if metric is not None:
             parsed = _parse_value_expression(
                 growth_match.group("rest"),
                 metric=metric.metric,
-                sentence=sentence,
+                sentence=parse_text,
                 force_percent=True,
             )
             if parsed is not None:
                 return _candidate_from_parts(metric, period, parsed, sentence)
 
-    passive_match = _PASSIVE_RE.search(sentence)
+    passive_match = _PASSIVE_RE.search(parse_text)
     if passive_match is not None:
-        metric = _extract_metric_label(passive_match.group("metric"))
+        metric = _extract_metric_label(passive_match.group("metric"), allow_other=allow_other)
         if metric is not None:
             parsed = _parse_value_expression(
-                passive_match.group("rest"), metric=metric.metric, sentence=sentence
+                passive_match.group("rest"), metric=metric.metric, sentence=parse_text
+            )
+            if parsed is not None:
+                return _candidate_from_parts(metric, period, parsed, sentence)
+
+    trailing_match = _TRAILING_PASSIVE_RE.search(parse_text)
+    if trailing_match is not None:
+        metric = _extract_metric_label(trailing_match.group("metric"), allow_other=allow_other)
+        if metric is not None:
+            parsed = _parse_value_expression(
+                trailing_match.group("rest"), metric=metric.metric, sentence=parse_text
+            )
+            if parsed is not None:
+                return _candidate_from_parts(metric, period, parsed, sentence)
+
+    if allow_verbless and not _COMPARISON_RE.search(parse_text):
+        for connector in _VERBLESS_CONNECTOR_RE.finditer(parse_text):
+            prefix = parse_text[: connector.start()]
+            if not _plausible_verbless_prefix(prefix):
+                continue
+            metric = _extract_metric_label(prefix, allow_other=allow_other)
+            if metric is None:
+                continue
+            parsed = _parse_value_expression(
+                parse_text[connector.end() :],
+                metric=metric.metric,
+                sentence=parse_text,
             )
             if parsed is not None:
                 return _candidate_from_parts(metric, period, parsed, sentence)
@@ -586,6 +930,8 @@ def _extract_table_candidate(
     *,
     fallback_scale: str | None,
     fallback_currency: str | None,
+    allow_other: bool = True,
+    non_gaap_context: bool = False,
 ) -> _Candidate | None:
     """Match one tab-flattened Outlook/Guidance table row."""
     if _is_guarded(line):
@@ -599,13 +945,25 @@ def _extract_table_candidate(
         stripped_label = re.sub(
             r"(?i)\s+(?:outlook|guidance|estimates?|view)\b.*$", "", cell
         ).strip()
-        info = _extract_metric_label(stripped_label)
+        info = _extract_metric_label(stripped_label, allow_other=allow_other, strict_prefix=True)
         if info is not None:
             metric = info
             metric_index = index
             break
     if metric is None or metric_index is None:
         return None
+    if (
+        non_gaap_context
+        and metric.metric == "eps_diluted"
+        and "gaap" not in metric.metric_text.lower()
+    ):
+        converted, converted_basis = normalize_metric(f"non-GAAP {metric.metric_text}")
+        if converted != "other":
+            metric = _MetricInfo(
+                metric_text=metric.metric_text,
+                metric=converted,
+                basis=converted_basis,
+            )
     value_parts: list[str] = []
     for index, cell in enumerate(cells):
         if index == metric_index or not cell:
@@ -636,18 +994,20 @@ def _extract_table_candidate(
 
 
 def _extract_candidates(text: str, ctx: DocContext) -> list[_Candidate]:
-    """Scan prose and table-like Outlook rows in document order."""
+    """Scan prose and table-shaped guidance rows in document order."""
     candidates: list[_Candidate] = []
-    outlook_active = False
+    guidance_active = False
+    table_active = False
+    table_non_gaap = False
     context_period: PeriodRef | None = None
     context_scale: str | None = None
     context_currency: str | None = None
     for unit in _iter_units(text):
         if unit.is_table:
             lower = unit.text.lower()
-            line_has_outlook = "outlook" in lower or "guidance" in lower
+            has_outlook_word = "outlook" in lower or "guidance" in lower
             line_period = _period_from_text(unit.text, ctx)
-            if line_period is None and line_has_outlook and _BARE_YEAR_RE.search(unit.text):
+            if line_period is None and has_outlook_word and _BARE_YEAR_RE.search(unit.text):
                 year_match = _BARE_YEAR_RE.search(unit.text)
                 if year_match is not None:
                     line_period = parse_period(
@@ -655,17 +1015,19 @@ def _extract_candidates(text: str, ctx: DocContext) -> list[_Candidate]:
                         fiscal_year_end_month=ctx.fiscal_year_end_month,
                         document_date=ctx.document_date,
                     )
-            if line_has_outlook:
-                outlook_active = True
-                if line_period is not None:
-                    context_period = line_period
+            if has_outlook_word:
+                table_active = True
+            if line_period is None:
+                line_period = _period_from_table_label(unit.text, ctx)
+            if line_period is not None and table_active:
+                context_period = line_period
             line_scale = _detect_scale(unit.text)
-            if line_scale is not None and (outlook_active or line_has_outlook):
+            if line_scale is not None and table_active:
                 context_scale = line_scale
             line_currency = _detect_currency(unit.text)
-            if line_currency is not None and (outlook_active or line_has_outlook):
+            if line_currency is not None and table_active:
                 context_currency = line_currency
-            if not outlook_active and not line_has_outlook:
+            if not table_active:
                 continue
             period = line_period or context_period
             if period is None:
@@ -676,35 +1038,58 @@ def _extract_candidates(text: str, ctx: DocContext) -> list[_Candidate]:
                 ctx,
                 fallback_scale=context_scale,
                 fallback_currency=context_currency,
+                non_gaap_context=table_non_gaap,
             )
             if candidate is not None:
                 candidates.append(candidate)
             continue
 
-        lower = unit.text.lower()
-        has_outlook_word = "outlook" in lower or "guidance" in lower
-        units_note = _UNITS_NOTE_RE.match(unit.text)
-        line_period = _period_from_text(unit.text, ctx)
-        heading_like = len(unit.text) <= 100 and not unit.text.rstrip().endswith((".", "!", "?"))
-        if has_outlook_word:
-            outlook_active = True
-            if line_period is not None:
+        parse_text = _strip_bullet(unit.text)
+        if not parse_text:
+            continue
+        is_bullet = unit.text != parse_text
+        units_note = _UNITS_NOTE_RE.match(parse_text)
+        line_period = _period_from_text(parse_text, ctx)
+        lower_parse = parse_text.lower()
+        has_outlook_word = "outlook" in lower_parse or "guidance" in lower_parse
+        has_cue = bool(_GUIDANCE_CUE_RE.search(parse_text))
+        lead_in = parse_text.rstrip().endswith(":")
+        heading_like = len(parse_text) <= 100 and not parse_text.rstrip().endswith((".", "!", "?"))
+        table_active = has_outlook_word or (
+            table_active and (units_note is not None or (heading_like and line_period is not None))
+        )
+        guidance_active = has_cue or (
+            guidance_active and (is_bullet or lead_in or (heading_like and line_period is not None))
+        )
+        if line_period is not None and (guidance_active or not _is_guarded(parse_text)):
+            explicit_quarter = bool(
+                re.search(
+                    r"\bquarter\b|\bq[1-4]\s*(?:fiscal\s+)?(?:fy\s*)?(?:\d{4}|\d{2})\b",
+                    parse_text,
+                    re.IGNORECASE,
+                )
+            )
+            if line_period.period_type == "Q" and not explicit_quarter:
+                pass
+            else:
                 context_period = line_period
-        elif outlook_active and (
-            units_note is not None or (heading_like and line_period is not None)
-        ):
-            if line_period is not None:
-                context_period = line_period
-        else:
-            outlook_active = False
         if has_outlook_word or units_note is not None:
-            line_scale = _detect_scale(unit.text)
+            line_scale = _detect_scale(parse_text)
             if line_scale is not None:
                 context_scale = line_scale
-            line_currency = _detect_currency(unit.text)
+            line_currency = _detect_currency(parse_text)
             if line_currency is not None:
                 context_currency = line_currency
-        candidate = _extract_prose(unit.text, ctx)
+        if has_outlook_word and re.search(r"\bnon[-\s]?gaap\b", parse_text, re.IGNORECASE):
+            table_non_gaap = True
+        bullet_guidance = is_bullet and guidance_active
+        candidate = _extract_prose(
+            unit.text,
+            ctx,
+            fallback_period=context_period if guidance_active else None,
+            allow_verbless=bullet_guidance,
+            allow_other=bullet_guidance,
+        )
         if candidate is not None:
             candidates.append(candidate)
     return candidates

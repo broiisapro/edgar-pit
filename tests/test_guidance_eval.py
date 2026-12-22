@@ -804,7 +804,7 @@ def test_run_eval_regex_writes_reports_and_uses_sample_metadata(
     assert result["recall"] == 1.0
     assert result["f1"] == 1.0
     assert result["documents"] == 1
-    assert result["extractor_version"] == "regex-v1"
+    assert result["extractor_version"] == "regex-v4"
     assert data["split"] == "dev"
     assert data["final"] is False
     assert data["resamples"] == 1000

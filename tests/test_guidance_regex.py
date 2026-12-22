@@ -421,6 +421,126 @@ def test_historical_analyst_and_unparseable_period_guards_skip_text(text: str) -
     assert frame.height == 0
 
 
+def test_bullet_guidance_section_inherits_period_and_reads_verbless_clauses() -> None:
+    text = (
+        "Outlook for fiscal 2027:\n"
+        "•\trevenue between $10 billion and $12 billion\n"
+        "•\toperating margin of approximately 20%\n"
+        "•\tadjusted EPS of at least $3.00\n"
+    )
+    frame = extract_regex(text, make_ctx())
+    GuidanceSchema.validate(frame)
+    assert frame.height == 3
+    rows = frame.to_dicts()
+    assert [row["metric"] for row in rows] == ["revenue", "operating_margin", "eps_adjusted"]
+    assert all(row["period_type"] == "FY" and row["fiscal_year"] == 2027 for row in rows)
+    assert (rows[0]["low"], rows[0]["high"]) == (10_000_000_000.0, 12_000_000_000.0)
+    assert rows[1]["qualifier"] == "approximately"
+    assert rows[1]["unit"] == "percent"
+    assert rows[2]["qualifier"] == "at_least"
+    assert rows[2]["low"] == pytest.approx(3.0)
+    assert rows[2]["high"] is None
+    assert rows[2]["unit"] == "USD/shares"
+
+
+def test_guidance_link_words_fiscal_year_ending_and_in_a_range_phrasing() -> None:
+    ending = (
+        "For the fiscal year ending June 30, 2027, the company has issued guidance for "
+        "earnings per share in the range of $2.00 to $2.50."
+    )
+    row = extract_regex(ending, make_ctx()).row(0, named=True)
+    assert row["metric"] == "eps_diluted"
+    assert (row["period_type"], row["fiscal_year"]) == ("FY", 2027)
+    assert row["unit"] == "USD/shares"
+    assert (row["low"], row["high"]) == (2.0, 2.5)
+
+    increased = (
+        "Revenue guidance has been increased to be in the range of $8 billion to $9 billion "
+        "for fiscal 2027."
+    )
+    row = extract_regex(increased, make_ctx()).row(0, named=True)
+    assert row["metric"] == "revenue"
+    assert row["fiscal_year"] == 2027
+    assert (row["low"], row["high"]) == (8_000_000_000.0, 9_000_000_000.0)
+
+    passive = (
+        "Adjusted EBITDA is expected to be in a range of $1 billion to $2 billion for fiscal 2027."
+    )
+    row = extract_regex(passive, make_ctx()).row(0, named=True)
+    assert row["metric"] == "ebitda_adjusted"
+    assert row["basis"] == "non_gaap"
+    assert (row["low"], row["high"]) == (1_000_000_000.0, 2_000_000_000.0)
+
+
+def test_table_rows_with_leading_year_and_quarter_labels() -> None:
+    text = (
+        "Outlook\n"
+        "2027 Operating Expenses\t$50 million to $60 million\n"
+        "1Q27 Revenue\t$7 million to $8 million\n"
+    )
+    frame = extract_regex(text, make_ctx())
+    GuidanceSchema.validate(frame)
+    assert frame.height == 2
+    first, second = frame.to_dicts()
+    assert first["metric"] == "other"
+    assert (first["period_type"], first["fiscal_year"]) == ("FY", 2027)
+    assert (first["low"], first["high"]) == (50_000_000.0, 60_000_000.0)
+    assert second["metric"] == "revenue"
+    assert (second["period_type"], second["fiscal_year"], second["fiscal_quarter"]) == (
+        "Q",
+        2027,
+        1,
+    )
+
+
+def test_basis_phrase_direction_plus_minus_and_trailing_passive() -> None:
+    adjusted = (
+        "We expect diluted earnings per share of $1.20 to $1.40 on an adjusted basis "
+        "for fiscal 2027."
+    )
+    row = extract_regex(adjusted, make_ctx()).row(0, named=True)
+    assert row["metric"] == "eps_adjusted"
+    assert row["basis"] == "non_gaap"
+    assert (row["low"], row["high"]) == (1.2, 1.4)
+
+    down = "The company expects sales to be down 4% to 6% for fiscal 2027."
+    row = extract_regex(down, make_ctx()).row(0, named=True)
+    assert row["metric"] == "revenue"
+    assert (row["low"], row["high"]) == (-6.0, -4.0)
+    assert row["unit"] == "percent"
+
+    plus_minus = "We are forecasting revenue of $2.0 billion, +/- $50 million for fiscal 2027."
+    row = extract_regex(plus_minus, make_ctx()).row(0, named=True)
+    assert row["low"] == pytest.approx(1_950_000_000.0)
+    assert row["high"] == pytest.approx(2_050_000_000.0)
+
+    trailing = "In 2027, capital expenditures of about $1 billion are anticipated."
+    row = extract_regex(trailing, make_ctx()).row(0, named=True)
+    assert row["metric"] == "capex"
+    assert row["qualifier"] == "approximately"
+    assert row["low"] == pytest.approx(1_000_000_000.0)
+    assert row["fiscal_year"] == 2027
+
+
+def test_table_non_gaap_context_selects_adjusted_eps() -> None:
+    text = (
+        "The following table summarizes our non-GAAP financial guidance for fiscal 2027.\n"
+        "Earnings per Share\t$2.00\t$2.50\n"
+    )
+    row = extract_regex(text, make_ctx()).row(0, named=True)
+    assert row["metric"] == "eps_adjusted"
+    assert row["basis"] == "non_gaap"
+    assert row["unit"] == "USD/shares"
+    assert row["fiscal_year"] == 2027
+
+
+def test_comparison_guard_skips_historical_bullet() -> None:
+    text = (
+        "Outlook for fiscal 2027\n•\tAdjusted EPS of $2.00 compared to $1.50 in the prior year.\n"
+    )
+    assert extract_regex(text, make_ctx()).height == 0
+
+
 def test_guard_does_not_remove_a_valid_guidance_sentence_in_the_same_text() -> None:
     text = (
         "Revenue was $100 billion for fiscal 2026. "
