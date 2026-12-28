@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 from edgarpit.config import Settings
 from edgarpit.guidance import llm_extract
 from edgarpit.guidance.llm_extract import (
+    MAX_OUTPUT_TOKENS,
     PROMPT_VERSION,
     PROMPTS_DIR,
     TEXT_CHAR_BUDGET,
@@ -110,6 +111,11 @@ def test_prompt_template_has_schema_and_worked_examples() -> None:
     ):
         assert key in text
     assert template_path.read_text(encoding="utf-8").count("Example ") >= 3
+
+
+def test_output_token_cap_covers_long_guidance_tables() -> None:
+    """Five 39k-61k character releases hit finish_reason length at 32768 output tokens."""
+    assert MAX_OUTPUT_TOKENS >= 65536
 
 
 def test_build_messages_has_system_and_user_messages_with_guidance_first() -> None:

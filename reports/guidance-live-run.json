@@ -1,0 +1,1944 @@
+{
+  "task": "A-05",
+  "issue": 179,
+  "generated_at": "2026-12-28T13:38:41.834524Z",
+  "prompt_version": "prompt-v4",
+  "regex_version": "regex-v4",
+  "selection": {
+    "since": "2022-01-01",
+    "limit": 3000,
+    "mode": "live"
+  },
+  "coverage": {
+    "universe_issuers": 250,
+    "item_202_2_filings_since_2022": 3147,
+    "item_202_2_issuers_since_2022": 156,
+    "eligible_ex991_documents_all_years": 6605,
+    "eligible_ex991_documents_since_2022": 2842,
+    "selected_documents": 2842,
+    "documents_with_llm_output": 2842,
+    "documents_with_llm_items": 1952,
+    "documents_with_zero_llm_items": 890,
+    "documents_missing_llm_output": 0,
+    "documents_llm_parse_failures": 0,
+    "llm_documents_with_rows_in_db": 1952,
+    "coverage_fraction_selected": 1.0,
+    "coverage_fraction_eligible_since_2022": 1.0,
+    "note": "eligible = EX-99.1 of an 8-K carrying Item 2.02 accepted on or after 2022-01-01; all 2842 eligible documents fit under the 3000 cap"
+  },
+  "extract_guidance": {
+    "source": "llm",
+    "mode": "live",
+    "documents": 2842,
+    "requests": 2847,
+    "request_breakdown": {
+      "initial_sequential_pass_requests": 448,
+      "parallel_resume_http_requests": 2394,
+      "truncation_retry_requests": 5,
+      "second_run_requests": 0
+    },
+    "second_run": {
+      "documents": 2842,
+      "requests": 0,
+      "cached": 2842,
+      "items": 11739,
+      "dropped": 288,
+      "failures": 0
+    },
+    "items": 11739,
+    "items_in_db": 11739,
+    "dropped": 288,
+    "dropped_no_evidence": 129,
+    "dropped_invalid": 159,
+    "failures": 0,
+    "tokens": {
+      "prompt": 19451201,
+      "completion": 12753791,
+      "total": 32204992,
+      "avg_per_document": 11331.8,
+      "note": "sum over the 2842 stored responses; five truncated 32768-token attempts were rejected and are not included"
+    },
+    "responses_stored": 2842,
+    "responses_with_non_stop_finish_reason": 0,
+    "truncation_cause": {
+      "documents": [
+        "0001053507-22-000065 (AMT)",
+        "0000884887-23-000040 (RCL)",
+        "0000882095-24-000025 (GILD)",
+        "0001104659-25-007338 (WM)",
+        "0000731766-26-000025 (UNH)"
+      ],
+      "error": "finish_reason length at MAX_OUTPUT_TOKENS=32768",
+      "fix": "MAX_OUTPUT_TOKENS raised to 65536; all five then completed with finish_reason stop in 5 requests"
+    }
+  },
+  "extract_regex": {
+    "documents": 2842,
+    "requests": 0,
+    "items": 9101,
+    "dropped": 0,
+    "failures": 0
+  },
+  "items": {
+    "total_rows_in_db": 31131,
+    "by_source": {
+      "llm": 11739,
+      "regex": 19392
+    },
+    "by_source_metric": [
+      {
+        "source": "llm",
+        "metric": "capex",
+        "items": 414
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "items": 380
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "items": 1426
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "items": 811
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "items": 314
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "items": 307
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "items": 186
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "items": 238
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "items": 489
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "items": 5361
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "items": 1813
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "items": 383
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "items": 368
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "items": 2039
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "items": 1876
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "items": 500
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "items": 446
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "items": 360
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "items": 323
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "items": 679
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "items": 9767
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "items": 2651
+      }
+    ],
+    "by_source_year": [
+      {
+        "source": "llm",
+        "fiscal_year": 2021,
+        "items": 10
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2022,
+        "items": 1665
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2023,
+        "items": 2123
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2024,
+        "items": 2121
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2025,
+        "items": 2406
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2026,
+        "items": 2610
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2027,
+        "items": 662
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2028,
+        "items": 69
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2029,
+        "items": 30
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2030,
+        "items": 33
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2031,
+        "items": 9
+      },
+      {
+        "source": "llm",
+        "fiscal_year": 2036,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 1928,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 1987,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 1995,
+        "items": 10
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2011,
+        "items": 36
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2013,
+        "items": 34
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2014,
+        "items": 490
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2015,
+        "items": 1030
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2016,
+        "items": 1284
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2017,
+        "items": 1264
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2018,
+        "items": 1582
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2019,
+        "items": 1616
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2020,
+        "items": 1318
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2021,
+        "items": 1501
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2022,
+        "items": 1533
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2023,
+        "items": 1616
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2024,
+        "items": 1794
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2025,
+        "items": 2024
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2026,
+        "items": 1928
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2027,
+        "items": 317
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2028,
+        "items": 4
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2029,
+        "items": 6
+      },
+      {
+        "source": "regex",
+        "fiscal_year": 2030,
+        "items": 3
+      }
+    ],
+    "by_source_metric_year": [
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2022,
+        "items": 64
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2023,
+        "items": 65
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2024,
+        "items": 74
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2025,
+        "items": 87
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2026,
+        "items": 97
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2027,
+        "items": 19
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2028,
+        "items": 4
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2029,
+        "items": 2
+      },
+      {
+        "source": "llm",
+        "metric": "capex",
+        "fiscal_year": 2030,
+        "items": 2
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2022,
+        "items": 60
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2023,
+        "items": 70
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2024,
+        "items": 76
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2025,
+        "items": 78
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2026,
+        "items": 80
+      },
+      {
+        "source": "llm",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2027,
+        "items": 16
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2022,
+        "items": 190
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2023,
+        "items": 269
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2024,
+        "items": 276
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2025,
+        "items": 291
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2026,
+        "items": 315
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2027,
+        "items": 83
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2028,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2031,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2021,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2022,
+        "items": 127
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2023,
+        "items": 166
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2024,
+        "items": 168
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2025,
+        "items": 157
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2026,
+        "items": 151
+      },
+      {
+        "source": "llm",
+        "metric": "eps_diluted",
+        "fiscal_year": 2027,
+        "items": 41
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2022,
+        "items": 51
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2023,
+        "items": 56
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2024,
+        "items": 60
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2025,
+        "items": 57
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2026,
+        "items": 70
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2027,
+        "items": 10
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2028,
+        "items": 5
+      },
+      {
+        "source": "llm",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2029,
+        "items": 5
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "fiscal_year": 2022,
+        "items": 42
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "fiscal_year": 2023,
+        "items": 66
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "fiscal_year": 2024,
+        "items": 60
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "fiscal_year": 2025,
+        "items": 65
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "fiscal_year": 2026,
+        "items": 55
+      },
+      {
+        "source": "llm",
+        "metric": "gross_margin",
+        "fiscal_year": 2027,
+        "items": 19
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2021,
+        "items": 2
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2022,
+        "items": 32
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2023,
+        "items": 40
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2024,
+        "items": 34
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2025,
+        "items": 33
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2026,
+        "items": 35
+      },
+      {
+        "source": "llm",
+        "metric": "net_income",
+        "fiscal_year": 2027,
+        "items": 10
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2022,
+        "items": 21
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2023,
+        "items": 44
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2024,
+        "items": 45
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2025,
+        "items": 49
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2026,
+        "items": 53
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2027,
+        "items": 25
+      },
+      {
+        "source": "llm",
+        "metric": "operating_income",
+        "fiscal_year": 2028,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "fiscal_year": 2022,
+        "items": 75
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "fiscal_year": 2023,
+        "items": 89
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "fiscal_year": 2024,
+        "items": 85
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "fiscal_year": 2025,
+        "items": 112
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "fiscal_year": 2026,
+        "items": 106
+      },
+      {
+        "source": "llm",
+        "metric": "operating_margin",
+        "fiscal_year": 2027,
+        "items": 22
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2021,
+        "items": 4
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2022,
+        "items": 752
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2023,
+        "items": 918
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2024,
+        "items": 904
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2025,
+        "items": 1106
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2026,
+        "items": 1236
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2027,
+        "items": 325
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2028,
+        "items": 57
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2029,
+        "items": 22
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2030,
+        "items": 29
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2031,
+        "items": 7
+      },
+      {
+        "source": "llm",
+        "metric": "other",
+        "fiscal_year": 2036,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2021,
+        "items": 3
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2022,
+        "items": 251
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2023,
+        "items": 340
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2024,
+        "items": 339
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2025,
+        "items": 371
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2026,
+        "items": 412
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2027,
+        "items": 92
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2028,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2029,
+        "items": 1
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2030,
+        "items": 2
+      },
+      {
+        "source": "llm",
+        "metric": "revenue",
+        "fiscal_year": 2031,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2014,
+        "items": 8
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2015,
+        "items": 18
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2016,
+        "items": 35
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2017,
+        "items": 22
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2018,
+        "items": 20
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2019,
+        "items": 18
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2020,
+        "items": 34
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2021,
+        "items": 31
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2022,
+        "items": 32
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2023,
+        "items": 35
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2024,
+        "items": 42
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2025,
+        "items": 43
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2026,
+        "items": 40
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2027,
+        "items": 4
+      },
+      {
+        "source": "regex",
+        "metric": "capex",
+        "fiscal_year": 2028,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 1928,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2014,
+        "items": 7
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2015,
+        "items": 13
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2016,
+        "items": 23
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2017,
+        "items": 23
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2018,
+        "items": 29
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2019,
+        "items": 23
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2020,
+        "items": 32
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2021,
+        "items": 33
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2022,
+        "items": 42
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2023,
+        "items": 34
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2024,
+        "items": 31
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2025,
+        "items": 40
+      },
+      {
+        "source": "regex",
+        "metric": "ebitda_adjusted",
+        "fiscal_year": 2026,
+        "items": 37
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2013,
+        "items": 11
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2014,
+        "items": 74
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2015,
+        "items": 118
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2016,
+        "items": 158
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2017,
+        "items": 134
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2018,
+        "items": 168
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2019,
+        "items": 180
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2020,
+        "items": 133
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2021,
+        "items": 129
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2022,
+        "items": 113
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2023,
+        "items": 153
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2024,
+        "items": 197
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2025,
+        "items": 211
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2026,
+        "items": 216
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2027,
+        "items": 43
+      },
+      {
+        "source": "regex",
+        "metric": "eps_adjusted",
+        "fiscal_year": 2028,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2013,
+        "items": 3
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2014,
+        "items": 60
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2015,
+        "items": 131
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2016,
+        "items": 167
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2017,
+        "items": 166
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2018,
+        "items": 170
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2019,
+        "items": 154
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2020,
+        "items": 122
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2021,
+        "items": 145
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2022,
+        "items": 140
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2023,
+        "items": 136
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2024,
+        "items": 163
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2025,
+        "items": 171
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2026,
+        "items": 134
+      },
+      {
+        "source": "regex",
+        "metric": "eps_diluted",
+        "fiscal_year": 2027,
+        "items": 14
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2014,
+        "items": 7
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2015,
+        "items": 23
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2016,
+        "items": 46
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2017,
+        "items": 21
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2018,
+        "items": 47
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2019,
+        "items": 41
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2020,
+        "items": 44
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2021,
+        "items": 48
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2022,
+        "items": 41
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2023,
+        "items": 46
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2024,
+        "items": 50
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2025,
+        "items": 44
+      },
+      {
+        "source": "regex",
+        "metric": "free_cash_flow",
+        "fiscal_year": 2026,
+        "items": 42
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2014,
+        "items": 6
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2015,
+        "items": 17
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2016,
+        "items": 28
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2017,
+        "items": 33
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2018,
+        "items": 26
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2019,
+        "items": 23
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2020,
+        "items": 22
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2021,
+        "items": 42
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2022,
+        "items": 40
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2023,
+        "items": 40
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2024,
+        "items": 49
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2025,
+        "items": 50
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2026,
+        "items": 47
+      },
+      {
+        "source": "regex",
+        "metric": "gross_margin",
+        "fiscal_year": 2027,
+        "items": 23
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2011,
+        "items": 2
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2013,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2014,
+        "items": 11
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2015,
+        "items": 28
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2016,
+        "items": 31
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2017,
+        "items": 24
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2018,
+        "items": 21
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2019,
+        "items": 28
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2020,
+        "items": 25
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2021,
+        "items": 30
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2022,
+        "items": 40
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2023,
+        "items": 26
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2024,
+        "items": 30
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2025,
+        "items": 33
+      },
+      {
+        "source": "regex",
+        "metric": "net_income",
+        "fiscal_year": 2026,
+        "items": 30
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2014,
+        "items": 3
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2015,
+        "items": 16
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2016,
+        "items": 13
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2017,
+        "items": 32
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2018,
+        "items": 31
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2019,
+        "items": 20
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2020,
+        "items": 22
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2021,
+        "items": 18
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2022,
+        "items": 20
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2023,
+        "items": 31
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2024,
+        "items": 35
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2025,
+        "items": 36
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2026,
+        "items": 32
+      },
+      {
+        "source": "regex",
+        "metric": "operating_income",
+        "fiscal_year": 2027,
+        "items": 14
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2014,
+        "items": 13
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2015,
+        "items": 35
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2016,
+        "items": 31
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2017,
+        "items": 26
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2018,
+        "items": 49
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2019,
+        "items": 58
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2020,
+        "items": 49
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2021,
+        "items": 55
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2022,
+        "items": 62
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2023,
+        "items": 47
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2024,
+        "items": 61
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2025,
+        "items": 90
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2026,
+        "items": 89
+      },
+      {
+        "source": "regex",
+        "metric": "operating_margin",
+        "fiscal_year": 2027,
+        "items": 14
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 1987,
+        "items": 1
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 1995,
+        "items": 10
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2011,
+        "items": 32
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2013,
+        "items": 14
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2014,
+        "items": 224
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2015,
+        "items": 474
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2016,
+        "items": 583
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2017,
+        "items": 596
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2018,
+        "items": 781
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2019,
+        "items": 874
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2020,
+        "items": 665
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2021,
+        "items": 764
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2022,
+        "items": 794
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2023,
+        "items": 837
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2024,
+        "items": 897
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2025,
+        "items": 1045
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2026,
+        "items": 1028
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2027,
+        "items": 138
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2028,
+        "items": 2
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2029,
+        "items": 6
+      },
+      {
+        "source": "regex",
+        "metric": "other",
+        "fiscal_year": 2030,
+        "items": 2
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2011,
+        "items": 2
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2013,
+        "items": 5
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2014,
+        "items": 77
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2015,
+        "items": 157
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2016,
+        "items": 169
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2017,
+        "items": 187
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2018,
+        "items": 240
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2019,
+        "items": 197
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2020,
+        "items": 170
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2021,
+        "items": 206
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2022,
+        "items": 209
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2023,
+        "items": 231
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2024,
+        "items": 239
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2025,
+        "items": 261
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2026,
+        "items": 233
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2027,
+        "items": 67
+      },
+      {
+        "source": "regex",
+        "metric": "revenue",
+        "fiscal_year": 2030,
+        "items": 1
+      }
+    ]
+  },
+  "qa": {
+    "exit_code": 0,
+    "report": "build-live/qa.txt",
+    "evidence_missing_count": 0,
+    "low_high_violations": 0,
+    "unit_metric_inconsistencies": "Unit/metric inconsistencies (must be zero): 1598"
+  },
+  "timings_seconds": {
+    "fetch_incremental": 311.0,
+    "build_initial": 1685.0,
+    "fetch_text_item_202": 1267.0,
+    "build_after_fetch_text": 2281.0,
+    "extract_guidance_live_initial_sequential": 10301.0,
+    "extract_guidance_live_parallel_resume": 4381.0,
+    "extract_guidance_live_completion_after_cap_fix": 896.0,
+    "extract_guidance_live_second_run": 86.0,
+    "extract_guidance_regex": 265.0,
+    "build_live": 1032.0,
+    "qa": 8.0,
+    "export": 10.0
+  },
+  "sizes_bytes": {
+    "shared_data_cache_total": 565050404,
+    "shared_data_manifest": 36547382,
+    "shared_data_manifest_rows": 93936,
+    "llm_cache_bytes": 1294882,
+    "llm_cache_files": 2842,
+    "database_bytes": 811347968,
+    "release_bytes": 208381152,
+    "release_files": 11,
+    "qa_report_bytes": 1155095
+  },
+  "failed_requests_and_fixes": {
+    "http_429": 0,
+    "http_5xx_or_timeouts": 0,
+    "truncated_responses": 5,
+    "parse_or_schema_failures": 0,
+    "second_attempt_successes": 5
+  }
+}
