@@ -435,8 +435,71 @@ def test_fetch_with_errors_exits_1(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert result.exit_code == 1
     assert "error: 0001000275: HTTP 503" in result.stderr
     assert "summary: 0 issuers ok, 1 failed" in result.stdout
+    assert "failure rule: 1 of 1 issuers failed" in result.stderr
+    assert "above the 5% tolerated share" in result.stderr
     row = next(line for line in result.stdout.splitlines() if line.startswith("RY"))
     assert "0001000275" in row and "failed" in row
+
+
+def test_fetch_tolerates_one_failed_issuer_out_of_many(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write_universe(tmp_path / "u.csv", [("TXN", "0000097476", "TXN", "US", "10-K")])
+
+    def one_failed_fetch(*args: object, **kwargs: object) -> FetchReport:
+        report = FetchReport()
+        for index in range(24):
+            report.issuers.append(
+                IssuerFetchReport(cik=f"{index:010d}", ticker=f"D{index:02d}", requests=1)
+            )
+        report.issuers.append(
+            IssuerFetchReport(
+                cik="0000097476",
+                ticker="TXN",
+                errors=["header 0001564590-15-005579: HTTP 504"],
+                requests=6,
+            )
+        )
+        return report
+
+    monkeypatch.setattr("edgarpit.cli.SecClient", lambda *args, **kwargs: _StubClient())
+    monkeypatch.setattr("edgarpit.cli.fetch_universe", one_failed_fetch)
+    result = RUNNER.invoke(app, ["fetch", "--universe", str(path), "--out", str(tmp_path / "raw")])
+
+    assert result.exit_code == 0, result.output
+    assert "error: 0000097476: header 0001564590-15-005579: HTTP 504" in result.stderr
+    assert "summary: 24 issuers ok, 1 failed" in result.stdout
+    assert "failure rule: 1 of 25 issuers failed" in result.stdout
+    assert "within the 5% tolerated share" in result.stdout
+
+
+def test_fetch_blocked_access_exits_1_even_below_the_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write_universe(tmp_path / "u.csv", [("RY", "0001000275", "RY", "CA", "40-F")])
+
+    def blocked_fetch(*args: object, **kwargs: object) -> FetchReport:
+        report = FetchReport()
+        for index in range(24):
+            report.issuers.append(
+                IssuerFetchReport(cik=f"{index:010d}", ticker=f"D{index:02d}", requests=1)
+            )
+        report.issuers.append(
+            IssuerFetchReport(
+                cik="0001000275",
+                ticker="RY",
+                errors=["SEC returned 403; invalid User-Agent"],
+                blocked=True,
+            )
+        )
+        return report
+
+    monkeypatch.setattr("edgarpit.cli.SecClient", lambda *args, **kwargs: _StubClient())
+    monkeypatch.setattr("edgarpit.cli.fetch_universe", blocked_fetch)
+    result = RUNNER.invoke(app, ["fetch", "--universe", str(path), "--out", str(tmp_path / "raw")])
+
+    assert result.exit_code == 1, result.output
+    assert "failure rule: blocked access (HTTP 403) is systemic" in result.stderr
 
 
 def test_build_calls_build_from_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

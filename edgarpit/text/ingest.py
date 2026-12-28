@@ -149,14 +149,16 @@ def ingest_text(
     result, so a section is known exactly when its filing was accepted.
 
     An accession with no cached filing index page is skipped and counted: one
-    ``INFO`` line names the number skipped and the first five accessions.
+    ``INFO`` line names the number skipped and the first five accessions. An
+    accession whose cached filing index page cannot be parsed (or names a
+    document that cannot become a cache key), or whose index names a document
+    that is not in the cache, is also skipped and counted: one ``WARNING``
+    line names the number skipped and the first five accessions, and the
+    filing contributes no rows rather than partial or wrong text.
     Returns an empty frame with the contract's columns when ``accessions`` is
     empty or no filing yields text. Raises :class:`ValueError` for an accession
     missing from ``filings``, carried more than once, or without an acceptance
-    time, and for an index page that names another accession; raises
-    :class:`LookupError` for a document listed by a cached index that is not in
-    the cache, naming the missing key, so a partial cache never becomes a
-    silently incomplete table.
+    time, and for an index page that names another accession.
 
     Document bytes are decoded as UTF-8 with replacement, so a stray byte in a
     filing can neither raise nor stop the build.
@@ -166,6 +168,8 @@ def ingest_text(
 
     rows: list[tuple[object, ...]] = []
     skipped: list[str] = []
+    unparseable: list[str] = []
+    incomplete: list[str] = []
     binary: list[str] = []
     for accession in accessions:
         filing = _filing_row(filings, accession)
@@ -173,27 +177,43 @@ def ingest_text(
         if index_body is None:
             skipped.append(accession)
             continue
-        references = discover.exhibit_documents(index_body.decode("utf-8", errors="replace"))
+        try:
+            keyed_references = [
+                (ref, document_key(accession, ref.filename))
+                for ref in discover.exhibit_documents(index_body.decode("utf-8", errors="replace"))
+            ]
+        except ValueError as error:
+            unparseable.append(accession)
+            LOGGER.warning(
+                "[%s] skipped accession %s: cached filing index cannot be parsed: %s",
+                cik,
+                accession,
+                error,
+            )
+            continue
         expected = _expected_items(filing["items"])
-        for ref in references:
+        filing_rows: list[tuple[object, ...]] = []
+        filing_binary: list[str] = []
+        missing_document: str | None = None
+        for ref, key in keyed_references:
             if ref.accession != accession:
                 raise ValueError(
                     f"filing index for {accession} lists a document of {ref.accession}"
                 )
             if not _is_text_document(ref.filename):
-                binary.append(document_key(accession, ref.filename))
+                filing_binary.append(key)
                 continue
-            key = document_key(accession, ref.filename)
             body = raw.latest("documents", cik, key)
             if body is None:
-                raise LookupError(f"no cached document {key} for CIK {cik}")
+                missing_document = key
+                break
             document_text = clean.html_to_text(body.decode("utf-8", errors="replace"))
             if not document_text.strip():
                 LOGGER.debug("[%s] no text in document %s", cik, key)
                 continue
             for section in _sections(ref, document_text, expected):
                 digest = hashlib.sha256(section.text.encode("utf-8")).hexdigest()
-                rows.append(
+                filing_rows.append(
                     (
                         cik,
                         accession,
@@ -208,6 +228,17 @@ def ingest_text(
                         len(section.text),
                     )
                 )
+        if missing_document is not None:
+            incomplete.append(accession)
+            LOGGER.warning(
+                "[%s] skipped accession %s: no cached document %s",
+                cik,
+                accession,
+                missing_document,
+            )
+            continue
+        rows.extend(filing_rows)
+        binary.extend(filing_binary)
 
     if skipped:
         LOGGER.info(
@@ -215,6 +246,21 @@ def ingest_text(
             cik,
             len(skipped),
             ", ".join(skipped[:5]),
+        )
+    if unparseable:
+        LOGGER.warning(
+            "CIK %s: skipped %d accession(s) whose cached filing index could not be parsed "
+            "(first five: %s)",
+            cik,
+            len(unparseable),
+            ", ".join(unparseable[:5]),
+        )
+    if incomplete:
+        LOGGER.warning(
+            "CIK %s: skipped %d accession(s) with a missing cached document (first five: %s)",
+            cik,
+            len(incomplete),
+            ", ".join(incomplete[:5]),
         )
     if binary:
         LOGGER.info(

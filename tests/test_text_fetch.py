@@ -25,7 +25,13 @@ import respx
 from edgarpit.config import Settings
 from edgarpit.rawcache import CacheStatus, RawCache, document_key
 from edgarpit.schemas import duckdb_ddl
-from edgarpit.sec_client import SecClient, classify, document_url, filing_index_url
+from edgarpit.sec_client import (
+    SecClient,
+    classify,
+    document_url,
+    failures_are_systemic,
+    filing_index_url,
+)
 from edgarpit.text import discover, fetch
 from edgarpit.text.discover import DocumentRef
 
@@ -40,6 +46,8 @@ APPLE_Q3_2026 = "0000320193-26-000018"
 APPLE_AMENDMENT = "0001140361-26-035325"
 APPLE_OTHER = "0001140361-24-040659"
 SHOP_Q2_2026 = "0001594805-26-000046"
+COST_CIK = "0000909832"
+COST_ACCESSION = "0001193125-10-276053"
 
 ACCESSION_RE = re.compile(r"\d{10}-\d{2}-\d{6}")
 
@@ -647,7 +655,241 @@ def test_a_client_is_built_from_the_settings_when_none_is_given(
     assert cache.latest("filing_index", APPLE_CIK, APPLE_Q4_2025) is not None
 
 
-def test_the_report_is_frozen_and_carries_the_six_counts() -> None:
+def broken_real_index_excerpt() -> str:
+    """A real index page prefix that stops before its first document block."""
+    page = index_rows()[(APPLE_CIK, APPLE_Q3_2026)].read_text(encoding="utf-8")
+    marker = "&lt;DOCUMENT&gt;"
+    assert marker in page
+    return page[: page.index(marker)]
+
+
+def test_an_index_502_is_recorded_as_unusable_and_the_run_continues(
+    tmp_path: Path, discover_double: None
+) -> None:
+    """The real Costco filing whose index page answered HTTP 502 in #177."""
+    db = events_db(
+        tmp_path / "edgarpit.duckdb",
+        [
+            *EVENTS,
+            (
+                COST_CIK,
+                COST_ACCESSION,
+                "8-K",
+                datetime(2010, 12, 8, 11, 5, 56, tzinfo=UTC),
+                False,
+                "2.02",
+                "Results of Operations and Financial Condition",
+            ),
+        ],
+    )
+    data = tmp_path / "data"
+    client = make_client(data)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == filing_index_url(COST_CIK, COST_ACCESSION):
+            return httpx.Response(502)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        report = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert report.filings == 4
+    assert report.attempted == 4
+    assert report.failed == ()
+    assert report.unusable == (
+        fetch.TextFetchFailure(
+            accession=COST_ACCESSION,
+            key=COST_ACCESSION,
+            reason="index page: HTTP 502",
+        ),
+    )
+    assert report.indexes_fetched == 3
+    assert report.documents_fetched == 6
+    assert route.call_count == 15
+    assert RawCache(data).latest("filing_index", SHOP_CIK, SHOP_Q2_2026) is not None
+
+
+def test_a_document_502_is_recorded_and_the_other_documents_continue(
+    tmp_path: Path, discover_double: None
+) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+    missing = document_key(APPLE_Q3_2026, "a8-kex991q3202606272026.htm")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/a8-kex991q3202606272026.htm"):
+            return httpx.Response(502)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        report = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert report.attempted == 3
+    assert report.failed == ()
+    assert report.unusable == (
+        fetch.TextFetchFailure(
+            accession=APPLE_Q3_2026,
+            key=missing,
+            reason="document a8-kex991q3202606272026.htm: HTTP 502",
+        ),
+    )
+    assert report.indexes_fetched == 3
+    assert report.documents_fetched == 5
+    cache = RawCache(data)
+    assert cache.latest("documents", APPLE_CIK, document_key(APPLE_Q3_2026, "aapl-20260730.htm"))
+    assert cache.latest("documents", APPLE_CIK, missing) is None
+    assert cache.keys("documents", SHOP_CIK)
+
+
+def test_an_unparseable_fresh_index_page_is_recorded_and_the_run_continues(
+    tmp_path: Path,
+) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+    broken = broken_real_index_excerpt()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/{APPLE_Q3_2026}-index-headers.html"):
+            return httpx.Response(200, text=broken)
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        report = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert report.attempted == 3
+    assert report.failed == ()
+    assert len(report.unusable) == 1
+    failure = report.unusable[0]
+    assert failure.accession == APPLE_Q3_2026
+    assert failure.key == APPLE_Q3_2026
+    assert failure.reason.startswith("index page: ")
+    assert "no <DOCUMENT> block" in failure.reason
+    assert report.indexes_fetched == 3
+    assert report.documents_fetched == 4
+    cache = RawCache(data)
+    assert cache.latest("filing_index", APPLE_CIK, APPLE_Q3_2026) == broken.encode()
+    assert cache.latest("filing_index", SHOP_CIK, SHOP_Q2_2026) is not None
+
+
+def test_an_unparseable_cached_index_page_is_recorded_without_a_request(
+    tmp_path: Path,
+) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+    broken = broken_real_index_excerpt()
+    RawCache(data).write(
+        "filing_index",
+        APPLE_CIK,
+        APPLE_Q3_2026,
+        broken.encode(),
+        url=filing_index_url(APPLE_CIK, APPLE_Q3_2026),
+        http_status=200,
+    )
+
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=fixture_response
+        )
+        report = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert report.attempted == 3
+    assert report.failed == ()
+    assert len(report.unusable) == 1
+    assert report.unusable[0].accession == APPLE_Q3_2026
+    assert report.unusable[0].reason.startswith("index page: ")
+    assert report.already_cached == 1
+    assert report.indexes_fetched == 2
+    assert report.documents_fetched == 4
+    requested = {str(call.request.url) for call in route.calls}
+    assert filing_index_url(APPLE_CIK, APPLE_Q3_2026) not in requested
+
+
+def test_a_transport_error_after_retries_is_recorded_as_unusable(
+    tmp_path: Path, discover_double: None
+) -> None:
+    db = events_db(tmp_path / "edgarpit.duckdb")
+    data = tmp_path / "data"
+    client = make_client(data)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/{APPLE_Q3_2026}-index-headers.html"):
+            raise httpx.ConnectError("connection refused")
+        return fixture_response(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=r"https://www\.sec\.gov/Archives/edgar/data/.*").mock(
+            side_effect=handler
+        )
+        report = fetch.fetch_text_documents(db, data, ["2.02"], client=client)
+
+    assert len(report.unusable) == 1
+    failure = report.unusable[0]
+    assert failure.accession == APPLE_Q3_2026
+    assert failure.reason.startswith("index page: transport error")
+    assert report.indexes_fetched == 2
+    assert report.documents_fetched == 4
+
+
+def test_failures_are_systemic_above_the_documented_five_percent_share() -> None:
+    assert failures_are_systemic(0, 0) is False
+    assert failures_are_systemic(0, 10) is False
+    assert failures_are_systemic(1, 20) is False  # exactly 5% is tolerated
+    assert failures_are_systemic(5, 100) is False
+    assert failures_are_systemic(6, 100) is True
+    assert failures_are_systemic(1, 19) is True
+    assert failures_are_systemic(1, 1) is True
+    assert failures_are_systemic(1, 0) is True
+    with pytest.raises(ValueError, match="negative"):
+        failures_are_systemic(-1, 10)
+    with pytest.raises(ValueError, match="negative"):
+        failures_are_systemic(1, -10)
+
+
+def test_the_text_report_ok_uses_the_same_five_percent_rule() -> None:
+    failure = fetch.TextFetchFailure(
+        accession=COST_ACCESSION, key=COST_ACCESSION, reason="index page: HTTP 502"
+    )
+    tolerated = fetch.TextFetchReport(
+        filings=20,
+        indexes_fetched=19,
+        documents_fetched=0,
+        already_cached=0,
+        failed=(),
+        known_missing=0,
+        unusable=(failure,),
+        attempted=20,
+    )
+    systemic = fetch.TextFetchReport(
+        filings=19,
+        indexes_fetched=18,
+        documents_fetched=0,
+        already_cached=0,
+        failed=(),
+        known_missing=0,
+        unusable=(failure,),
+        attempted=19,
+    )
+
+    assert tolerated.unusable_filings == 1
+    assert tolerated.systemic is False
+    assert tolerated.ok is True
+    assert systemic.systemic is True
+    assert systemic.ok is False
+
+
+def test_the_report_is_frozen_and_carries_the_counts() -> None:
     report = fetch.TextFetchReport(
         filings=1,
         indexes_fetched=1,
@@ -664,8 +906,13 @@ def test_the_report_is_frozen_and_carries_the_six_counts() -> None:
         "already_cached",
         "failed",
         "known_missing",
+        "unusable",
+        "attempted",
     ]
     assert report.failed == ("x",)
     assert report.known_missing == 4
+    assert report.unusable == ()
+    assert report.attempted == 0
+    assert report.ok is True
     with pytest.raises(AttributeError):
         report.filings = 2  # type: ignore[misc]  # frozen dataclass refuses assignment

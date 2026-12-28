@@ -21,9 +21,21 @@ import pytest
 import respx
 
 from edgarpit.config import Settings
-from edgarpit.fetch import fetch_universe, fetch_universe_rechecking_absent, submissions_unchanged
+from edgarpit.fetch import (
+    FetchReport,
+    IssuerFetchReport,
+    fetch_universe,
+    fetch_universe_rechecking_absent,
+    submissions_unchanged,
+)
 from edgarpit.rawcache import CacheStatus, RawCache
-from edgarpit.sec_client import SecClient, classify, header_url, submissions_url
+from edgarpit.sec_client import (
+    SecClient,
+    classify,
+    failures_are_systemic,
+    header_url,
+    submissions_url,
+)
 from edgarpit.universe import Issuer, load_universe
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +44,8 @@ RAW = FIXTURES / "raw"
 RY_CIK = "0001000275"
 APPLE_CIK = "0000320193"
 APPLE_HEADER_404 = "0000320193-25-000077"
+TXN_CIK = "0000097476"
+TXN_ACCESSION = "0001564590-15-005579"
 SEC_URLS = r"https://(data|www)\.sec\.gov/.*"
 
 
@@ -588,3 +602,202 @@ def test_a_header_recheck_that_now_returns_200_supersedes_the_absent_row(
     assert third_row.headers_fetched == 0
     assert third_row.headers_cached == first.issuers[0].headers_fetched + 1
     assert missing_url not in recorder.calls
+
+
+def test_fetch_report_tolerates_a_small_failed_share_but_not_blocked_access() -> None:
+    tolerated = FetchReport()
+    for index in range(19):
+        tolerated.issuers.append(IssuerFetchReport(cik=f"{index:010d}", ticker=f"D{index:02d}"))
+    tolerated.issuers.append(
+        IssuerFetchReport(
+            cik=TXN_CIK,
+            ticker="TXN",
+            errors=[f"header {TXN_ACCESSION}: HTTP 504"],
+            requests=6,
+        )
+    )
+    blocked = FetchReport()
+    for index in range(24):
+        blocked.issuers.append(IssuerFetchReport(cik=f"{index:010d}", ticker=f"D{index:02d}"))
+    blocked.issuers.append(
+        IssuerFetchReport(
+            cik="0000000025",
+            ticker="BLOCKED",
+            errors=["SEC returned 403 for https://data.sec.gov/x; invalid User-Agent"],
+            blocked=True,
+        )
+    )
+
+    assert failures_are_systemic(1, 20) is False
+    assert failures_are_systemic(2, 20) is True
+    assert tolerated.ok
+    assert not tolerated.systemic
+    assert not blocked.ok
+    assert blocked.systemic
+    assert blocked.blocked
+    assert not FetchReport().systemic
+
+
+def test_blocked_access_is_always_systemic(tmp_path: Path) -> None:
+    issuers = fixture_issuers(("AAPL",))
+    recorder = Recorder()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == submissions_url(APPLE_CIK):
+            return httpx.Response(403)
+        return recorder(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=handler)
+        report = fetch_universe(issuers, tmp_path, client=build_client(tmp_path))
+
+    assert report.issuers[0].blocked
+    assert report.issuers[0].errors and "403" in report.issuers[0].errors[0]
+    assert report.blocked
+    assert report.systemic
+    assert not report.ok
+
+
+def test_blocked_access_on_a_header_is_always_systemic(tmp_path: Path) -> None:
+    issuers = fixture_issuers(("AAPL",))
+    recorder = Recorder()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".hdr.sgml"):
+            return httpx.Response(403)
+        return recorder(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=handler)
+        report = fetch_universe(issuers, tmp_path, client=build_client(tmp_path))
+
+    assert report.issuers[0].blocked
+    assert report.issuers[0].headers_fetched == 0
+    assert report.issuers[0].errors
+    assert report.blocked
+    assert not report.ok
+
+
+def test_one_failed_issuer_among_many_is_tolerated_on_a_full_fetch(tmp_path: Path) -> None:
+    """The real TXN header that answered HTTP 504 in the weekly release."""
+    issuers = [
+        Issuer(f"D{index:02d}", f"{index:010d}", f"Dummy {index}", "US", "10-K")
+        for index in range(1, 21)
+    ]
+    issuers.append(Issuer("TXN", TXN_CIK, "TEXAS INSTRUMENTS INC", "US", "10-K"))
+    header_calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        endpoint, cik, key = classify(str(request.url))
+        if endpoint == "submissions":
+            if cik == TXN_CIK:
+                return httpx.Response(
+                    200,
+                    json={
+                        "cik": int(TXN_CIK),
+                        "filings": {
+                            "recent": {
+                                "accessionNumber": [TXN_ACCESSION],
+                                "acceptanceDateTime": ["2015-02-11T16:30:00.000Z"],
+                                "filingDate": ["2015-02-11"],
+                                "form": ["8-K"],
+                            },
+                            "files": [],
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "cik": int(cik),
+                    "filings": {
+                        "recent": {
+                            "accessionNumber": [],
+                            "acceptanceDateTime": [],
+                            "filingDate": [],
+                            "form": [],
+                        },
+                        "files": [],
+                    },
+                },
+            )
+        if endpoint == "companyfacts":
+            return httpx.Response(200, json={"cik": int(cik), "facts": {}})
+        if endpoint == "headers" and cik == TXN_CIK and key == TXN_ACCESSION:
+            header_calls.append(key)
+            return httpx.Response(504)
+        return httpx.Response(404)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=handler)
+        report = fetch_universe(issuers, tmp_path, client=build_client(tmp_path))
+
+    assert len(report.issuers) == 21
+    assert report.issuers_ok == 20
+    assert report.issuers_failed == 1
+    assert report.errors == [f"{TXN_CIK}: header {TXN_ACCESSION}: HTTP 504"]
+    assert header_calls == [TXN_ACCESSION] * 6
+    assert report.ok
+    assert not report.systemic
+    assert report.issuers[-1].headers_fetched == 0
+    cache = RawCache(tmp_path)
+    assert cache.latest("submissions", TXN_CIK) is not None
+    assert cache.latest("headers", TXN_CIK, TXN_ACCESSION) is None
+
+
+def test_one_failed_issuer_among_many_is_tolerated_on_an_incremental_fetch(
+    tmp_path: Path,
+) -> None:
+    issuers = [
+        Issuer(f"D{index:02d}", f"{index:010d}", f"Dummy {index}", "US", "10-K")
+        for index in range(1, 21)
+    ]
+    issuers.append(Issuer("TXN", TXN_CIK, "TEXAS INSTRUMENTS INC", "US", "10-K"))
+    failing_cik = "0000000001"
+
+    def body(cik: str) -> dict[str, Any]:
+        return {
+            "cik": int(cik),
+            "filings": {
+                "recent": {
+                    "accessionNumber": [],
+                    "acceptanceDateTime": [],
+                    "filingDate": [],
+                    "form": [],
+                },
+                "files": [],
+            },
+        }
+
+    def healthy(request: httpx.Request) -> httpx.Response:
+        endpoint, cik, _key = classify(str(request.url))
+        if endpoint == "submissions":
+            return httpx.Response(200, json=body(cik))
+        if endpoint == "companyfacts":
+            return httpx.Response(200, json={"cik": int(cik), "facts": {}})
+        return httpx.Response(404)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=healthy)
+        assert fetch_universe(issuers, tmp_path, client=build_client(tmp_path)).ok
+
+    failing = 0
+
+    def one_failing(request: httpx.Request) -> httpx.Response:
+        nonlocal failing
+        endpoint, cik, _key = classify(str(request.url))
+        if endpoint == "submissions" and cik == failing_cik:
+            failing += 1
+            return httpx.Response(503)
+        return healthy(request)
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(url__regex=SEC_URLS).mock(side_effect=one_failing)
+        report = fetch_universe(issuers, tmp_path, client=build_client(tmp_path), incremental=True)
+
+    assert failing == 6
+    assert report.skipped_unchanged == 20
+    assert report.issuers_failed == 1
+    assert report.ok
+    assert not report.systemic
+    assert report.issuers[0].errors and "503" in report.issuers[0].errors[0]

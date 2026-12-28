@@ -19,9 +19,12 @@ interrupted run resumable. A header 404 is recorded in the report and is not
 fatal: the filing falls back to ``filing_date_eod`` (decision A-1). The client
 also records the 404 as an absent cache row (decision A-52), so later runs skip
 that header and count it as ``known missing`` until it is re-requested through
-:func:`fetch_universe_rechecking_absent`; any other final HTTP error is fatal
-for that issuer, recorded in its report, and the run continues with the next
-issuer; the caller turns a report with errors into a non-zero exit.
+:func:`fetch_universe_rechecking_absent`; any other final HTTP, transport or
+parse error is recorded in that issuer's report and the run continues with the
+next issuer. The report is a success while failures stay within the documented
+5% share of issuers attempted (:func:`~edgarpit.sec_client.failures_are_systemic`);
+HTTP 403 blocked access is always systemic, and more than 5% failed issuers
+makes the run non-zero (docs/operations.md).
 
 With ``incremental`` true each issuer is probed with one submissions request and
 compared with the newest cached copy (:func:`submissions_unchanged`). An
@@ -57,10 +60,12 @@ from edgarpit.ingest.headers import required_accessions
 from edgarpit.ingest.submissions import parse_submissions
 from edgarpit.rawcache import CacheStatus, RawCache
 from edgarpit.sec_client import (
+    SecAccessDenied,
     SecClient,
     SecClientError,
     SecNotFound,
     companyfacts_url,
+    failures_are_systemic,
     header_url,
     submissions_page_url,
     submissions_url,
@@ -87,9 +92,10 @@ class IssuerFetchReport:
     ``requests`` the logical GETs issued to SEC (retries are not counted
     separately). ``errors`` holds the final
     failures after retries; an issuer with errors is fatal only for that
-    issuer. ``unchanged`` is true when an incremental run found the issuer's
-    submissions document unchanged and stopped after the probe, so pages,
-    companyfacts and headers were skipped (decision A-34).
+    issuer. ``blocked`` is true when the issuer hit HTTP 403 (blocked access),
+    which is always systemic. ``unchanged`` is true when an incremental run
+    found the issuer's submissions document unchanged and stopped after the
+    probe, so pages, companyfacts and headers were skipped (decision A-34).
     """
 
     cik: str
@@ -104,6 +110,7 @@ class IssuerFetchReport:
     requests: int = 0
     errors: list[str] = field(default_factory=list)
     unchanged: bool = False
+    blocked: bool = False
 
     @property
     def headers_not_found(self) -> int:
@@ -179,9 +186,24 @@ class FetchReport:
         ]
 
     @property
+    def blocked(self) -> bool:
+        """True when any issuer hit HTTP 403 blocked access."""
+        return any(issuer.blocked for issuer in self.issuers)
+
+    @property
+    def systemic(self) -> bool:
+        """True when failures exceed the 5% share or access was blocked.
+
+        The share is failed issuers over issuers attempted; exactly 5% is
+        tolerated (docs/operations.md) and missing settings fail before the
+        fetch starts.
+        """
+        return self.blocked or failures_are_systemic(self.issuers_failed, len(self.issuers))
+
+    @property
     def ok(self) -> bool:
-        """True when no issuer ended with a final HTTP or parse error."""
-        return not self.errors
+        """True when the run succeeded under the documented failure rule."""
+        return not self.systemic
 
 
 def _as_mapping(payload: Any, url: str) -> Mapping[str, Any]:
@@ -272,7 +294,8 @@ def _fetch_headers(
     ``report.headers_404`` and skipped (the client also records it as an absent
     cache row); any other final :class:`SecClientError` stops this issuer (its
     remaining headers stay for the next run) and is recorded in
-    ``report.errors``.
+    ``report.errors``. HTTP 403 sets ``report.blocked`` so the caller treats it
+    as systemic; other errors are tolerated under the documented failure share.
     """
     for cik, accession in pairs:
         status = cache.latest_status("headers", cik, accession)
@@ -289,6 +312,11 @@ def _fetch_headers(
             report.requests += 1
             LOGGER.warning("[%s] header not found: %s", cik, accession)
             continue
+        except SecAccessDenied as error:
+            report.requests += 1
+            report.blocked = True
+            report.errors.append(f"header {accession}: {error}")
+            return
         except SecClientError as error:
             report.requests += 1
             report.errors.append(f"header {accession}: {error}")
@@ -393,6 +421,9 @@ def _fetch_issuer(
             raise FetchError(f"submissions for CIK {cik}: {error}") from error
         pairs = required_accessions(frame, _fact_accessions(cik, companyfacts))
         _fetch_headers(cache, client, report, pairs, recheck_absent=recheck_absent)
+    except SecAccessDenied as error:
+        report.blocked = True
+        report.errors.append(str(error))
     except (SecClientError, FetchError) as error:
         report.errors.append(str(error))
     return report
@@ -578,8 +609,9 @@ def fetch_universe(
     pages and companyfacts get a new copy per run; headers are always fetched
     only when missing. Documents with ``refresh`` false come from the cache
     when present, so a warm cache is untouched. Returns a :class:`FetchReport`
-    whose ``ok`` is false when any issuer failed with a non-404 error; a header
-    404 is counted but not fatal. Never raises for an issuer-level failure.
+    whose ``ok`` is true while failed issuers are at most 5% of issuers
+    attempted and no issuer hit HTTP 403 blocked access; a header 404 is counted
+    but not fatal. Never raises for an issuer-level failure.
 
     A header 404 is stored by the client as an absent cache row (decision
     A-52); later runs skip headers whose newest row is absent and count them in
