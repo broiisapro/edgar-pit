@@ -234,10 +234,10 @@ def _parse_chat_completion(response: httpx.Response) -> LLMResponse:
     message = choice.get("message")
     if not isinstance(message, dict):
         raise LLMProviderError("LLM response has no message")
+    finish = choice.get("finish_reason")
     content = message.get("content")
     if not isinstance(content, str) or not content.strip():
-        raise LLMProviderError("LLM response has empty content")
-    finish = choice.get("finish_reason")
+        raise LLMProviderError(f"LLM response has empty content (finish reason {finish!r})")
     if finish != "stop":
         raise LLMProviderError(f"LLM response was incomplete (finish reason {finish!r})")
     finish_reason = "stop"
