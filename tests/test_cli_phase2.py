@@ -35,7 +35,7 @@ from edgarpit.qa import AsOfViolation, FxCoverage, QaReport, TextCoverage, UsdCo
 from edgarpit.rawcache import RawCache, document_key
 from edgarpit.schemas import duckdb_ddl
 from edgarpit.sec_client import document_url, filing_index_url
-from edgarpit.text.fetch import TextFetchReport
+from edgarpit.text.fetch import TextFetchFailure, TextFetchReport
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 RUNNER = CliRunner()
@@ -522,6 +522,76 @@ def test_fetch_text_twice_makes_no_second_request(
     assert "index pages fetched: 0" in second.stdout
     assert "documents fetched: 0" in second.stdout
     assert route.call_count == calls == 3
+
+
+def test_fetch_text_prints_unusable_failures_separately_from_404s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = create_empty_db(tmp_path / "edgarpit.duckdb")
+    failure = TextFetchFailure(
+        accession="0001193125-10-276053",
+        key="0001193125-10-276053",
+        reason="index page: HTTP 502",
+    )
+
+    def fake_fetch_text(*args: Any, **kwargs: Any) -> TextFetchReport:
+        return TextFetchReport(
+            filings=100,
+            indexes_fetched=90,
+            documents_fetched=100,
+            already_cached=7,
+            failed=("0001193125-10-259359",),
+            known_missing=0,
+            unusable=(failure,),
+            attempted=100,
+        )
+
+    monkeypatch.setenv("SEC_USER_AGENT", USER_AGENT)
+    monkeypatch.setattr("edgarpit.cli.fetch_text_documents", fake_fetch_text)
+    result = RUNNER.invoke(app, ["fetch-text", "--db", str(db), "--items", "2.02"])
+
+    assert result.exit_code == 0, result.output
+    assert "failed: 1 (not found this run)" in result.stdout
+    assert "  not found: 0001193125-10-259359" in result.stderr
+    assert "unusable: 1 (server or parse errors this run)" in result.stdout
+    assert "  unusable: 0001193125-10-276053: index page: HTTP 502" in result.stderr
+    assert "failure rule: 1 of 100 filings unusable" in result.stdout
+    assert "within the 5% tolerated share" in result.stdout
+
+
+def test_fetch_text_exits_1_when_the_unusable_share_is_systemic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = create_empty_db(tmp_path / "edgarpit.duckdb")
+    failures = tuple(
+        TextFetchFailure(
+            accession=f"000000000{index}-26-000001",
+            key=f"000000000{index}-26-000001",
+            reason="index page: HTTP 502",
+        )
+        for index in range(1, 3)
+    )
+
+    def fake_fetch_text(*args: Any, **kwargs: Any) -> TextFetchReport:
+        return TextFetchReport(
+            filings=20,
+            indexes_fetched=18,
+            documents_fetched=0,
+            already_cached=0,
+            failed=(),
+            known_missing=0,
+            unusable=failures,
+            attempted=20,
+        )
+
+    monkeypatch.setenv("SEC_USER_AGENT", USER_AGENT)
+    monkeypatch.setattr("edgarpit.cli.fetch_text_documents", fake_fetch_text)
+    result = RUNNER.invoke(app, ["fetch-text", "--db", str(db), "--items", "2.02"])
+
+    assert result.exit_code == 1, result.output
+    assert "unusable: 2 (server or parse errors this run)" in result.stdout
+    assert "failure rule: 2 of 20 filings unusable" in result.stderr
+    assert "above the 5% tolerated share" in result.stderr
 
 
 # --- fx -----------------------------------------------------------------------

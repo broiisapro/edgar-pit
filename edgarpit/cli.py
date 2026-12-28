@@ -54,7 +54,12 @@ from edgarpit.qa import QaReport, format_phase2, run_qa
 from edgarpit.query import AsOfResult
 from edgarpit.query import asof as query_asof
 from edgarpit.rawcache import MANIFEST_NAME, RawCache
-from edgarpit.sec_client import SecClient, SecClientError, company_tickers_url
+from edgarpit.sec_client import (
+    SecClient,
+    SecClientError,
+    company_tickers_url,
+    failures_are_systemic,
+)
 from edgarpit.text.fetch import TextFetchReport, fetch_text_documents
 from edgarpit.universe import ResolveReport, UniverseError, load_universe, resolve, write_universe
 
@@ -217,7 +222,11 @@ def fetch(
     absent cache row (decision A-52); later runs skip known-missing headers
     unless ``--recheck-absent`` is given, which calls
     :func:`edgarpit.fetch.fetch_universe_rechecking_absent`. Any other final
-    HTTP error fails that issuer and the command exits 1.
+    HTTP, transport or parse error fails that issuer and the run continues;
+    the report prints the failed issuers and the command exits 1 only when
+    more than 5% of the issuers attempted failed or when SEC answered 403
+    (blocked access), and 2 for missing or malformed settings. A tolerated
+    failure exits 0 with a ``failure rule:`` line.
 
     With ``--incremental`` each issuer costs one submissions request: an issuer
     whose newest accession and filing count are unchanged keeps its cached
@@ -280,6 +289,20 @@ def _print_fetch(report: FetchReport, out: Path, *, incremental: bool) -> None:
         f"{report.headers_not_found} not found this run, "
         f"{report.headers_known_missing} known missing"
     )
+    failed = report.issuers_failed
+    if failed:
+        if report.blocked:
+            typer.echo("failure rule: blocked access (HTTP 403) is systemic", err=True)
+        else:
+            attempted = len(report.issuers)
+            percent = 100.0 * failed / attempted if attempted else 100.0
+            above = failures_are_systemic(failed, attempted)
+            share = "above" if above else "within"
+            typer.echo(
+                f"failure rule: {failed} of {attempted} issuers failed ({percent:.1f}%), "
+                f"{share} the 5% tolerated share",
+                err=above,
+            )
     typer.echo(f"raw cache: {out}")
 
 
@@ -323,10 +346,15 @@ def fetch_text(
     database without ``raw.events_8k`` exits 1 with the selection's message; a
     404 on one index or document is printed as ``not found`` (and counted as
     failed this run) and the run continues (exit 0), because the item is
-    permanently absent rather than transiently unavailable.
+    permanently absent rather than transiently unavailable. A page or document
+    that cannot be used (parse error or final server error after retries) is
+    printed as ``unusable: <key>: <reason>`` with its accession and the run
+    continues; the command exits 1 only when more than 5% of the filings
+    attempted have an unusable page or document, or on HTTP 403 blocked access.
     """
     if limit is not None and limit < 0:
         raise typer.BadParameter("--limit must be zero or positive")
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         client = SecClient(Settings(), cache=RawCache(data))
     except ConfigError as error:
@@ -344,10 +372,12 @@ def fetch_text(
     except OSError as error:
         _fail(f"{type(error).__name__}: {error}")
     _print_text_fetch(report, data)
+    if not report.ok:
+        raise typer.Exit(1)
 
 
 def _print_text_fetch(report: TextFetchReport, data: Path) -> None:
-    """Print the fetch counts and every key that answered 404 this run."""
+    """Print the fetch counts, 404 keys and unusable indices/documents separately."""
     typer.echo(f"filings selected: {report.filings}")
     typer.echo(f"index pages fetched: {report.indexes_fetched}")
     typer.echo(f"documents fetched: {report.documents_fetched}")
@@ -356,6 +386,20 @@ def _print_text_fetch(report: TextFetchReport, data: Path) -> None:
     for key in report.failed:
         typer.echo(f"  not found: {key}", err=True)
     typer.echo(f"failed: {len(report.failed)} (not found this run)")
+    for failure in report.unusable:
+        typer.echo(f"  unusable: {failure.key}: {failure.reason}", err=True)
+    typer.echo(f"unusable: {len(report.unusable)} (server or parse errors this run)")
+    failed = report.unusable_filings
+    if failed:
+        attempted = report.attempted
+        percent = 100.0 * failed / attempted if attempted else 100.0
+        above = report.systemic
+        share = "above" if above else "within"
+        typer.echo(
+            f"failure rule: {failed} of {attempted} filings unusable ({percent:.1f}%), "
+            f"{share} the 5% tolerated share",
+            err=above,
+        )
     typer.echo(f"raw cache: {data}")
 
 

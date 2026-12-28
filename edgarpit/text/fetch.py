@@ -28,12 +28,35 @@ import duckdb
 
 from edgarpit.config import Settings
 from edgarpit.rawcache import CacheStatus, RawCache, document_key
-from edgarpit.sec_client import SecClient, SecNotFound, document_url, filing_index_url
+from edgarpit.sec_client import (
+    SecAccessDenied,
+    SecClient,
+    SecClientError,
+    SecNotFound,
+    document_url,
+    failures_are_systemic,
+    filing_index_url,
+)
 from edgarpit.text import discover
 
 LOGGER = logging.getLogger("edgarpit.text.fetch")
 
 _EVENT_FORMS = ("8-K", "8-K/A")
+
+
+@dataclass(frozen=True)
+class TextFetchFailure:
+    """One filing index page or document that could not be used this run.
+
+    ``accession`` is the filing's accession number; ``key`` is the accession
+    for a filing index page or ``<accession>__<filename>`` for a document; and
+    ``reason`` is a one-line cause (a parse error or a final server/transport
+    error after retries).
+    """
+
+    accession: str
+    key: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -48,8 +71,12 @@ class TextFetchReport:
     index page answered 404 this run and the ``<accession>__<filename>`` key of
     a document that did, and ``known_missing`` counts the index pages and
     documents skipped this run because their newest cache row is absent
-    (decision A-52). Neither a failed index nor a failed document stops the
-    run.
+    (decision A-52). ``unusable`` lists, in encounter order, every index page
+    or document that could not be used this run (a parse error or a final
+    server error after retries), and ``attempted`` is the number of selected
+    filings processed this run (selected filings skipped as known missing are
+    not attempted). Neither a failed index nor a failed document stops the
+    run; :attr:`ok` applies the documented 5% systemic-failure rule.
     """
 
     filings: int
@@ -58,6 +85,23 @@ class TextFetchReport:
     already_cached: int
     failed: tuple[str, ...]
     known_missing: int = 0
+    unusable: tuple[TextFetchFailure, ...] = ()
+    attempted: int = 0
+
+    @property
+    def unusable_filings(self) -> int:
+        """Number of distinct filings with at least one unusable index or document."""
+        return len({failure.accession for failure in self.unusable})
+
+    @property
+    def systemic(self) -> bool:
+        """True when unusable filings exceed the documented 5% tolerated share."""
+        return failures_are_systemic(self.unusable_filings, self.attempted)
+
+    @property
+    def ok(self) -> bool:
+        """True when the run succeeded under the documented failure rule."""
+        return not self.systemic
 
 
 def select_text_accessions(
@@ -147,10 +191,13 @@ def fetch_text_documents(
     returning, which needs ``SEC_USER_AGENT`` only when a request is actually
     made. Returns a :class:`TextFetchReport`. A 404 on a filing index or a
     document is recorded in ``failed`` and the run continues (the client also
-    records it as an absent cache row); every other
-    :class:`~edgarpit.sec_client.SecClientError` propagates, so a broken SEC
-    response stops the run instead of leaving a silently partial cache. Raises
-    :class:`ValueError` for a client without a cache and the errors of
+    records it as an absent cache row). An index page or document that cannot
+    be used — a parse error or a final server or transport error after retries
+    — is recorded in ``unusable`` with its accession and reason and the run
+    continues; HTTP 403 blocked access still propagates because it is always
+    systemic. The run is a failure only when :attr:`TextFetchReport.systemic` is
+    true (more than 5% of filings attempted have unusable pages or documents).
+    Raises :class:`ValueError` for a client without a cache and the errors of
     :func:`select_text_accessions` for the database.
     """
     selected = select_text_accessions(db, items, limit=limit)
@@ -170,12 +217,15 @@ def fetch_text_documents(
         documents_fetched = 0
         already_cached = 0
         known_missing = 0
+        attempted = 0
         failed: list[str] = []
+        unusable: list[TextFetchFailure] = []
         for cik, accession in selected:
             status = cache.latest_status("filing_index", cik, accession)
             if status is CacheStatus.ABSENT and not recheck_absent:
                 known_missing += 1
                 continue
+            attempted += 1
             cached_index = (
                 cache.latest("filing_index", cik, accession)
                 if status is CacheStatus.PRESENT
@@ -191,9 +241,27 @@ def fetch_text_documents(
                     failed.append(accession)
                     LOGGER.warning("[%s] filing index not found: %s", cik, accession)
                     continue
+                except SecAccessDenied:
+                    raise
+                except SecClientError as error:
+                    reason = f"index page: {error}"
+                    unusable.append(
+                        TextFetchFailure(accession=accession, key=accession, reason=reason)
+                    )
+                    LOGGER.warning("[%s] unusable filing index %s: %s", cik, accession, reason)
+                    continue
                 indexes_fetched += 1
-            for ref in discover.exhibit_documents(index_text):
-                key = document_key(accession, ref.filename)
+            try:
+                keyed_refs: list[tuple[discover.DocumentRef, str]] = [
+                    (ref, document_key(accession, ref.filename))
+                    for ref in discover.exhibit_documents(index_text)
+                ]
+            except ValueError as error:
+                reason = f"index page: {error}"
+                unusable.append(TextFetchFailure(accession=accession, key=accession, reason=reason))
+                LOGGER.warning("[%s] unusable filing index %s: %s", cik, accession, reason)
+                continue
+            for ref, key in keyed_refs:
                 status = cache.latest_status("documents", cik, key)
                 if status is CacheStatus.ABSENT and not recheck_absent:
                     known_missing += 1
@@ -207,6 +275,13 @@ def fetch_text_documents(
                     failed.append(key)
                     LOGGER.warning("[%s] document not found: %s", cik, key)
                     continue
+                except SecAccessDenied:
+                    raise
+                except (SecClientError, ValueError) as error:
+                    reason = f"document {ref.filename}: {error}"
+                    unusable.append(TextFetchFailure(accession=accession, key=key, reason=reason))
+                    LOGGER.warning("[%s] unusable document %s: %s", cik, key, reason)
+                    continue
                 documents_fetched += 1
         report = TextFetchReport(
             filings=len(selected),
@@ -215,16 +290,20 @@ def fetch_text_documents(
             already_cached=already_cached,
             failed=tuple(failed),
             known_missing=known_missing,
+            unusable=tuple(unusable),
+            attempted=attempted,
         )
         LOGGER.info(
-            "fetch-text: %d filings, %d indexes and %d documents fetched, "
-            "%d already cached, %d known missing, %d failed",
+            "fetch-text: %d filings (%d attempted), %d indexes and %d documents fetched, "
+            "%d already cached, %d known missing, %d not found, %d unusable",
             report.filings,
+            report.attempted,
             report.indexes_fetched,
             report.documents_fetched,
             report.already_cached,
             report.known_missing,
             len(report.failed),
+            len(report.unusable),
         )
         return report
     finally:

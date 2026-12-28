@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -374,17 +373,33 @@ def test_no_accessions_yields_the_empty_contract_frame(tmp_path: Path) -> None:
     FilingsTextSchema.validate(frame)
 
 
-def test_a_document_listed_by_the_index_but_missing_from_the_cache_raises(
-    fakes: Fakes, tmp_path: Path
+def test_a_document_listed_by_the_index_but_missing_from_the_cache_is_skipped(
+    fakes: Fakes, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     cache = RawCache(tmp_path)
     store_index(cache, ACCESSION, "index page")
+    store_document(cache, ACCESSION, EXHIBIT, b"<html>exhibit</html>")
     fakes.pages["index page"] = [
-        DocumentRef(accession=ACCESSION, filename=PRIMARY, doc_type="primary")
+        DocumentRef(accession=ACCESSION, filename=PRIMARY, doc_type="primary"),
+        DocumentRef(accession=ACCESSION, filename=EXHIBIT, doc_type="EX-99.1"),
     ]
+    fakes.cleaned["<html>exhibit</html>"] = "exhibit text"
+    caplog.set_level(logging.WARNING, logger="edgarpit.text.ingest")
 
-    with pytest.raises(LookupError, match=re.escape(document_key(ACCESSION, PRIMARY))):
-        ingest.ingest_text(cache, CIK, [ACCESSION], filings_frame())
+    frame = ingest.ingest_text(cache, CIK, [ACCESSION], filings_frame())
+
+    assert frame.height == 0
+    FilingsTextSchema.validate(frame)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        f"skipped accession {ACCESSION}: no cached document" in message
+        and document_key(ACCESSION, PRIMARY) in message
+        for message in messages
+    ), messages
+    assert any(
+        "skipped 1 accession(s) with a missing cached document" in message and ACCESSION in message
+        for message in messages
+    ), messages
 
 
 def test_an_accession_missing_from_filings_raises(fakes: Fakes, tmp_path: Path) -> None:
@@ -440,3 +455,54 @@ def test_document_bytes_that_are_not_utf8_are_decoded_not_raised(
     frame = ingest.ingest_text(cache, CIK, [ACCESSION], filings_frame())
 
     assert frame["text"].to_list() == ["Item 2.02 Results"]
+
+
+def test_an_unparseable_cached_index_is_skipped_counted_and_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A real truncated index page stops one filing, not the build."""
+    fixture = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "sec"
+        / "raw"
+        / "filing_index"
+        / CIK
+        / ACCESSION
+    )
+    page = next(fixture.glob("*.html")).read_text(encoding="utf-8")
+    marker = "&lt;DOCUMENT&gt;"
+    assert marker in page
+    broken = page[: page.index(marker)]
+    broken_accession = "0000320193-26-000099"
+
+    doubles = Fakes()
+    real_discover = discover.exhibit_documents
+
+    def dispatch(index_headers_html: str) -> list[DocumentRef]:
+        if index_headers_html == broken:
+            return real_discover(index_headers_html)
+        return doubles.exhibit_documents(index_headers_html)
+
+    monkeypatch.setattr(discover, "exhibit_documents", dispatch)
+    monkeypatch.setattr(clean, "html_to_text", doubles.html_to_text)
+    monkeypatch.setattr(segment, "segment_items", doubles.segment_items)
+
+    cache = RawCache(tmp_path)
+    prime_apple_filing(doubles, cache)
+    store_index(cache, broken_accession, broken)
+    filings = pl.concat(
+        [filings_frame(accession=broken_accession), filings_frame(accession=ACCESSION)]
+    )
+    caplog.set_level(logging.WARNING, logger="edgarpit.text.ingest")
+
+    frame = ingest.ingest_text(cache, CIK, [broken_accession, ACCESSION], filings)
+
+    assert frame["accession"].unique().to_list() == [ACCESSION]
+    FilingsTextSchema.validate(frame)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "skipped 1 accession(s) whose cached filing index could not be parsed" in message
+        and broken_accession in message
+        for message in messages
+    ), messages

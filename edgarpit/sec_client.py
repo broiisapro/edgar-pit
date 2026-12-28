@@ -50,6 +50,28 @@ MAX_BACKOFF_SECONDS = 60.0
 MAX_RETRY_AFTER_SECONDS = 120.0
 REQUEST_TIMEOUT_SECONDS = 30.0
 
+# A fetch run tolerates isolated failures, but more than this percentage of the
+# issuers or filings attempted is a systemic outage (docs/operations.md).
+MAX_TOLERATED_FAILURE_PERCENT = 5
+
+
+def failures_are_systemic(failed: int, attempted: int) -> bool:
+    """Return whether ``failed`` exceeds the documented 5% tolerated share.
+
+    ``failed`` is the number of unique issuers or filings that failed this run
+    and ``attempted`` the number attempted. Zero failures are never systemic;
+    any failure with no attempted item is; exactly 5% is tolerated and more
+    than 5% is systemic. Raises :class:`ValueError` for negative counts.
+    """
+    if failed < 0 or attempted < 0:
+        raise ValueError(f"counts must not be negative, got failed={failed}, attempted={attempted}")
+    if failed == 0:
+        return False
+    if attempted == 0:
+        return True
+    return failed * 100 > attempted * MAX_TOLERATED_FAILURE_PERCENT
+
+
 # A hair more than 1/rate so that no rolling one-second window can ever hold
 # one request more than the configured rate, even after float rounding.
 RATE_EPSILON_SECONDS = 1e-6
@@ -438,9 +460,15 @@ class SecClient:
             reraise=True,
         )
         response: httpx.Response | None = None
-        for attempt in retrying:
-            with attempt:
-                response = self._send(url)
+        try:
+            for attempt in retrying:
+                with attempt:
+                    response = self._send(url)
+        except httpx.TransportError as error:
+            detail = str(error) or type(error).__name__
+            raise SecClientError(
+                f"transport error after {MAX_ATTEMPTS} attempts: {detail}"
+            ) from error
         if response is None:  # pragma: no cover - Retrying always runs at least once
             raise SecClientError(f"no attempt was made for {url}")
         return response
