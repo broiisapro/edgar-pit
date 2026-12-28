@@ -311,9 +311,17 @@ def test_every_place_that_reports_the_version_agrees() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked = {package["name"]: package["version"] for package in lock["package"]}
-    assert pyproject["project"]["version"] == "1.1.0"
+    assert pyproject["project"]["version"] == "2.0.0"
     assert __version__ == pyproject["project"]["version"]
     assert locked["edgarpit"] == pyproject["project"]["version"]
+
+
+@PATHS
+def test_scheduled_workflows_do_not_configure_llm_extraction(path: Path) -> None:
+    """Scheduled builds have no LLM settings or recorded responses."""
+    text = path.read_text(encoding="utf-8")
+    assert "LLM_" not in text
+    assert "extract-guidance" not in text
 
 
 # --- no interpolation into shell scripts --------------------------------------
@@ -537,6 +545,15 @@ def test_release_notes_list_every_exported_asset() -> None:
     # The slim explorer database is described, not just named.
     assert "hosted explorer" in notes
     assert "no raw staging tables" in notes
+    # Weekly releases have no LLM settings or recorded responses: guidance is
+    # regex-only, and the notes must say so rather than promise both sources.
+    assert (
+        "- guidance.parquet - forward guidance extracted from Item 2.02 press releases by the "
+        "deterministic regex baseline; scheduled data releases have no LLM settings or recorded "
+        "responses, so they contain regex guidance rows only, with the verbatim evidence sentence "
+        "and the filing's acceptance time." in notes
+    )
+    assert "by the LLM and regex baseline" not in notes
 
 
 def test_release_notes_explain_how_the_release_became_known() -> None:
@@ -559,6 +576,7 @@ def test_publishing_is_a_separate_least_privilege_job() -> None:
     assert 'TAG="$(cat meta/release-tag.txt)"' in publish_run
     assert 'gh release create "$TAG"' in publish_run
     assert '--target "$GITHUB_SHA"' in publish_run
+    assert "--latest=false" in publish_run
     assert "--notes-file meta/release-notes.md" in publish_run
     assert "assets/*" in publish_run
     # An existing tag is never overwritten: published data releases are immutable.

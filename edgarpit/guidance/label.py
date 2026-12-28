@@ -1,5 +1,7 @@
-"""Interactive gold-set labelling tool (decision A-48).
+"""Interactive reference-set labelling tool (decision A-48).
 
+The labels are a reference set produced by an LLM annotator (a different model
+from the extractor under evaluation) and not reviewed by a person.
 ``run_labeller`` is the body of ``edgarpit label``: it walks the documents of a
 sample CSV that have not yet been labelled, shows the highlighted candidate
 sentences and numbered text in a pager, records each document's items in the
@@ -7,7 +9,7 @@ A-45 content shape immediately and atomically, and resumes from whatever the
 gold JSONL already holds. ``check_gold`` is the ``edgarpit label --check``
 validation pass.
 
-The gold JSONL has one object per labelled document with the identifiers
+The gold JSONL has one object per reference document with the identifiers
 ``accession``, ``document``, ``cik``, ``ticker`` and ``split`` (``dev`` or
 ``test``), ``has_guidance``, ``items`` (the A-45 content shape without the
 extractor bookkeeping columns ``source``, ``extractor_version`` and
@@ -237,7 +239,7 @@ class SampleRow:
 
 @dataclass(frozen=True)
 class LabelItem:
-    """One human-labelled guidance item in the A-45 content shape.
+    """One item in the reference set in the A-45 content shape.
 
     ``low`` and ``high`` are in whole units or percent points; ``currency`` is
     ``None`` exactly when ``unit`` is ``percent``. ``evidence`` is a verbatim
@@ -299,7 +301,7 @@ class LabelItem:
 
 @dataclass(frozen=True)
 class LabelDoc:
-    """One labelled document in the A-48 gold JSON shape."""
+    """One reference-set document in the A-48 gold JSON shape."""
 
     accession: str
     document: str

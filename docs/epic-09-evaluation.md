@@ -54,10 +54,10 @@ The guide also fixes field conventions: `metric_text` is the document's own labe
 
 The harness is `edgarpit/guidance/evaluate.py` with the CLI body in `edgarpit/guidance/cli_eval.py` and tests in `tests/test_guidance_eval.py`.
 
-- **Item key and matching.** A predicted item can match a reference item only when `(metric, period_type, fiscal_year, fiscal_quarter)` agree. Among compatible pairs, matching is one-to-one and greedy by descending evidence token overlap, with a deterministic, orientation-free tie-break. Unmatched predictions are spurious; unmatched reference items are missed.
+- **Item key and matching.** A predicted item can match a reference item only when `(metric, period_type, fiscal_year, fiscal_quarter)` agree; **matching ignores `basis`**, so a GAAP/non-GAAP mismatch does not stop a match. Among compatible pairs, matching is one-to-one and greedy by descending evidence token overlap, with a deterministic, orientation-free tie-break. Unmatched predictions are spurious; unmatched reference items are missed.
 - **Item scores.** Per source: precision = matched / predicted, recall = matched / reference, F1 = harmonic mean (0 when a denominator is zero).
 - **Per-field exact match.** Over matched pairs only: `low` and `high` match when both are null or within 0.5 % relative of the reference value (exact at zero; a number never matches null); every other field (`metric`, `metric_text`, `basis`, `period_type`, `fiscal_year`, `fiscal_quarter`, `qualifier`, `unit`, `currency`, `evidence`) must match exactly.
-- **Document-level guidance-presence agreement.** Whether a document has at least one predicted item is compared with `has_guidance`; the metric is the fraction of documents that agree.
+- **Document-level guidance-presence agreement.** Whether a document has at least one predicted item is compared with `has_guidance`; the metric is the fraction of documents that agree. The JSON key `guidance_present_accuracy` keeps its older name for compatibility, while the report and its Markdown column call the score guidance-presence agreement.
 - **Intervals.** Bootstrap 95 % intervals over documents: 1,000 resamples drawn with replacement using seed 0, percentile endpoints (2.5 % / 97.5 %) for precision, recall, F1 and guidance-presence agreement.
 - **Error kinds.** Missing and extra items are classified: unmatched prediction/reference pairs that share a metric and evidence tokens are aligned and labelled `wrong_period`, `wrong_basis` or `wrong_scale` (a bound off by a power of ten); the rest are `spurious_item` / `missed_item`. Matched pairs can additionally be counted as `wrong_basis` or `wrong_scale` while still contributing to item precision and recall, so the error-kind counts overlap and are diagnostics, not a partition of all errors.
 - **Split discipline.** Prompt and pattern tuning use `dev` only; `edgarpit eval-guidance --split test` exits 2 without `--final`, and `--final` records the prompt version, regex version, UTC timestamp and git SHA in the report.
@@ -78,6 +78,8 @@ All scores below are agreement with the reference set produced by an LLM annotat
 | regex (`regex-v4`) | regex-v4 | 262 | 129 | 0.492 (0.389–0.605) | 0.351 (0.269–0.440) | 0.410 (0.333–0.484) | 0.821 (0.750–0.893) |
 
 Unrounded: LLM precision 0.829457, recall 0.874659, F1 0.851459, guidance-presence agreement 0.973214; regex precision 0.492366, recall 0.351499, F1 0.410191, guidance-presence agreement 0.821429. Unmatched totals are 66 spurious / 46 missed for the LLM and 133 spurious / 238 missed for regex; the error-kind table splits off the aligned wrong-period pairs.
+
+**Two cautions next to the headline F1.** Item matching ignores `basis`, so the F1 above counts items as matched even when the accounting basis differs; the LLM's `basis` agrees on only 0.735 of matched items (85 wrong-basis cases), so GAAP/non-GAAP labels need care. Agreement also fell from dev to test — LLM F1 0.940 to 0.851 and regex 0.632 to 0.410 — so the dev numbers were optimistic from tuning.
 
 **Per-field exact match over matched pairs (LLM 321 matched pairs, regex 129 matched pairs):**
 
@@ -108,7 +110,7 @@ Unrounded: LLM precision 0.829457, recall 0.874659, F1 0.851459, guidance-presen
 
 ### Dev split — tuning numbers, not held-out results
 
-These numbers were produced while tuning and must not be read as held-out evidence. `prompt-v4` and `regex-v4` were selected on `dev`; the `test` split was scored once, after both versions were fixed.
+These numbers were produced while tuning and must not be read as held-out evidence. `prompt-v4` and `regex-v4` were selected on `dev`; the `test` split was scored once, after both versions were fixed. Agreement fell from dev to test — LLM F1 0.940 to 0.851 and regex 0.632 to 0.410 — so the dev numbers were optimistic from tuning.
 
 **Table — dev tuning numbers (48 documents, 178 reference items; agreement with the reference labels, not accuracy):**
 
@@ -117,7 +119,7 @@ These numbers were produced while tuning and must not be read as held-out eviden
 | LLM | prompt-v4 | 173 | 165 | 0.954 (0.902–0.989) | 0.927 (0.883–0.975) | 0.940 (0.911–0.969) | 1.000 (1.000–1.000) |
 | regex | regex-v4 | 132 | 98 | 0.742 (0.635–0.860) | 0.551 (0.441–0.642) | 0.632 (0.547–0.705) | 0.792 (0.667–0.917) |
 
-Dev tuning history for the LLM prompt versions (all 48 dev documents; earlier prompt-v1/v2 recordings are not kept for replay): prompt-v1 F1 0.748 (P 0.824, R 0.685); prompt-v2 F1 0.806 (P 0.764, R 0.854, guidance-present 0.958); prompt-v3 F1 0.896 (P 0.898, R 0.893, guidance-present 1.000); prompt-v4 F1 0.940 (P 0.954, R 0.927, guidance-present 1.000). Tuning stopped at the four-version cap.
+Dev tuning history for the LLM prompt versions (all 48 dev documents; earlier prompt-v1/v2 recordings are not kept for replay): prompt-v1 F1 0.748 (P 0.824, R 0.685); prompt-v2 F1 0.806 (P 0.764, R 0.854, guidance-presence agreement 0.958); prompt-v3 F1 0.896 (P 0.898, R 0.893, guidance-presence agreement 1.000); prompt-v4 F1 0.940 (P 0.954, R 0.927, guidance-presence agreement 1.000). Tuning stopped at the four-version cap.
 
 ## Error analysis
 
@@ -167,7 +169,7 @@ Session accounting from issue #171: **231 API requests** in total — 222 stored
 
 ## What the numbers do and don't support
 
-**What they support.** On the 112-document test split, the `prompt-v4` extractor's items agree with the reference labels substantially more often than the deterministic `regex-v4` baseline: F1 0.851 vs 0.410, precision 0.829 vs 0.492 and recall 0.875 vs 0.351, with non-overlapping 95 % bootstrap intervals for F1 (0.798–0.900 vs 0.333–0.484). Document-level guidance-presence agreement is 0.973 vs 0.821. The matched-pair field rates show the LLM is near-perfect on the structured key fields (`metric`, period, year, quarter all 1.000) and weaker on values (`low` 0.919, `high` 0.922), `basis` (0.735) and verbatim fields (`metric_text` 0.670, `evidence` 0.555); regex is weaker on every field except `basis` (0.791, but on only 129 matched pairs). The dev split shows the same ordering, but dev is tuning data.
+**What they support.** On the 112-document test split, the `prompt-v4` extractor's items agree with the reference labels substantially more often than the deterministic `regex-v4` baseline: F1 0.851 vs 0.410, precision 0.829 vs 0.492 and recall 0.875 vs 0.351, with non-overlapping 95 % bootstrap intervals for F1 (0.798–0.900 vs 0.333–0.484). Two cautions sit next to those headline F1 values: matching ignores `basis` and the LLM's `basis` agrees on only 0.735 of matched items (85 wrong-basis cases), so GAAP/non-GAAP labels need care; and agreement fell from dev to test (LLM 0.940 to 0.851, regex 0.632 to 0.410), so the dev numbers were optimistic from tuning. Document-level guidance-presence agreement is 0.973 vs 0.821. The matched-pair field rates show the LLM is near-perfect on the structured key fields (`metric`, period, year, quarter all 1.000) and weaker on values (`low` 0.919, `high` 0.922), `basis` (0.735) and verbatim fields (`metric_text` 0.670, `evidence` 0.555); regex is weaker on every field except `basis` (0.791, but on only 129 matched pairs). The dev split shows the same ordering, but dev is tuning data.
 
 **What they do not support.** Every score is agreement with a **reference set produced by an LLM annotator and not reviewed by a person** (decision U-3). It is not accuracy against human judgement, and the deviation from FR-3.2's "hand-labeled" requirement is a real limitation, not a wording change. Agreement between two models can share the same blind spots: an annotator and extractor that both favour a table column, a basis convention or the same definition of guidance will agree even when both differ from a human reader. The annotator notes show several genuine judgement calls (basis on tax rates and margins, segment revenue vs mix, raised/old columns, prose vs table values), and 92 of 160 documents carry such a note; a different human annotator could move several scores by more than one document.
 

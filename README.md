@@ -405,8 +405,13 @@ A Phase 3 database exports nine Parquet files plus `manifest.json` and the slim
 | `filings_text.parquet` | (document, section) of an 8-K | `accession, document, section_order, section` |
 | `fx_daily.parquet` | (series, rate date) | `series, rate_date` |
 | `facts_raw.parquet` | companyfacts entry | `cik, taxonomy, concept, unit, period_start, period_end, accession` |
-| `guidance.parquet` | (filing, document, source, item) | `cik, accession, document, source, item_no` |
+| `guidance.parquet` | (filing, document, source, item); scheduled weekly releases carry regex guidance only, while the v2.0.0 release built from the live cache has both LLM and regex rows | `cik, accession, document, source, item_no` |
 | `explorer.duckdb` | slim hosted-explorer database: the `main` tables only, no raw tables or views | fixed per-table order |
+
+The scheduled refresh and release workflows have no `LLM_*` settings and their
+Actions cache holds no recorded LLM responses, so a weekly `data-YYYY-MM-DD`
+release contains **regex guidance rows only**; the v2.0.0 release built from
+the live cache contains both LLM and regex guidance rows.
 
 `manifest.json` records each file's row count, **`bytes`** (the Parquet file
 size) and SHA-256, plus the SEC fetch range and build time; its

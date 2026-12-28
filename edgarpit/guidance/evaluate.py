@@ -1,13 +1,16 @@
-"""Gold-set loading, item matching and evaluation metrics (decisions A-48, A-49).
+"""Reference-set loading, item matching and evaluation metrics (decisions A-48, A-49).
 
-A :class:`GoldItem` is one human-labelled guidance item in the A-45 content
-shape (without the extractor bookkeeping columns), and a :class:`GoldDoc` is
-one labelled press release: its identifiers (accession, document, CIK, ticker,
-dev/test split), whether it contains guidance, its items and notes. Matching is
-one-to-one on ``(metric, period_type, fiscal_year, fiscal_quarter)``, greedy by
-evidence overlap; ``score`` reports per-source precision, recall and F1,
-per-field exact-match rates over matched pairs, document-level guidance-presence
-accuracy and bootstrap 95 % intervals over documents.
+The labels are a reference set produced by an LLM annotator (a different model
+from the extractor under evaluation) and not reviewed by a person. A
+:class:`GoldItem` is one item in the reference set in the A-45 content shape
+(without the extractor bookkeeping columns), and a :class:`GoldDoc` is one
+reference-set press release: its identifiers (accession, document, CIK, ticker,
+dev/test split), whether the reference set records guidance, its items and
+notes. Matching is one-to-one on ``(metric, period_type, fiscal_year,
+fiscal_quarter)``, greedy by evidence overlap; ``score`` reports per-source
+precision, recall and F1, per-field exact-match rates over matched pairs,
+document-level guidance-presence agreement and bootstrap 95 % intervals over
+documents.
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ _ERROR_KINDS = (
 
 @dataclass(frozen=True)
 class GoldItem:
-    """One labelled guidance item from ``gold.jsonl``.
+    """One item in the reference set from ``gold.jsonl``.
 
     ``metric_text`` is the document's own label, ``metric`` the canonical A-45
     metric, ``basis`` the accounting basis, ``period_type`` ``FY`` or ``Q``
@@ -90,12 +93,13 @@ class GoldItem:
 
 @dataclass(frozen=True)
 class GoldDoc:
-    """One labelled press release from ``gold.jsonl``.
+    """One reference-set press release from ``gold.jsonl``.
 
     ``accession``, ``document``, ``cik``, ``ticker`` and ``split`` (``dev`` or
-    ``test``) identify the document; ``has_guidance`` states whether the human
-    found any guidance in it, ``items`` holds its labelled items in document
-    order and ``notes`` any free-text remark (empty when none).
+    ``test``) identify the document; ``has_guidance`` states whether the
+    reference set records any guidance in it, ``items`` holds its reference
+    items in document order and ``notes`` any free-text remark (empty when
+    none).
     """
 
     accession: str
@@ -119,10 +123,12 @@ class SourceMetrics:
     content field to its exact-match rate over matched pairs, with
     ``field_correct`` the corresponding correct counts. ``guidance_present_correct``
     and ``guidance_present_accuracy`` score whether a document has any predicted
-    item against ``has_guidance``. ``intervals`` maps each metric to its
-    bootstrap 95 % interval (``None`` when no resample could be computed) and
-    ``confusion`` counts the error kinds, most common first. ``extractor_version``
-    names the prompt or pattern-set version when known.
+    item against ``has_guidance``; that score is guidance-presence agreement
+    with the reference labels (the attribute and JSON key keep the older
+    ``accuracy`` name). ``intervals`` maps each metric to its bootstrap 95 %
+    interval (``None`` when no resample could be computed) and ``confusion``
+    counts the error kinds, most common first. ``extractor_version`` names the
+    prompt or pattern-set version when known.
     """
 
     source: str
@@ -214,7 +220,7 @@ class EvalReport:
 
     @property
     def guidance_present_accuracy(self) -> float:
-        """Document-level guidance-present accuracy of the report's single source."""
+        """Document-level guidance-presence agreement of the report's single source."""
         return self._primary().guidance_present_accuracy
 
     @property
@@ -290,7 +296,7 @@ class EvalReport:
         ``run`` (only for a final run: timestamp, git SHA and versions),
         ``sources`` (one object per source) and, when there is exactly one
         source, flat copies of its precision, recall, F1, field exact-match
-        rates, guidance-present accuracy, intervals and confusion counts.
+        rates, guidance-presence agreement, intervals and confusion counts.
         """
         payload: dict[str, Any] = {
             "split": self.split,
@@ -347,7 +353,7 @@ class EvalReport:
             "",
             "| source | documents | predicted items | gold items | matched "
             "| precision (95% CI) | recall (95% CI) | F1 (95% CI) "
-            "| guidance-present accuracy (95% CI) |",
+            "| guidance-presence agreement (95% CI) |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for name, result in self.sources.items():
@@ -480,9 +486,9 @@ def _validate_item(item: Any, *, where: str) -> GoldItem:
 
 
 def load_gold(path: Path) -> list[GoldDoc]:
-    """Load and validate the gold JSONL file at ``path``.
+    """Load and validate the reference-set JSONL file at ``path``.
 
-    ``path`` is a JSONL file with one object per labelled document carrying
+    ``path`` is a JSONL file with one object per reference document carrying
     ``accession``, ``document``, ``cik``, ``ticker``, ``split`` (``dev`` or
     ``test``), ``has_guidance``, ``items`` (each in the A-45 content shape
     without ``source``/``extractor_version``/``item_no``) and ``notes``.
@@ -802,17 +808,18 @@ def score(
     seed: int = 0,
     resamples: int = 1000,
 ) -> EvalReport:
-    """Score predicted items against gold documents.
+    """Score predicted items against reference documents.
 
     ``pred_by_doc`` maps a document key ``(accession, document)`` to its
     predicted items (a missing key means no predicted items); ``gold_docs`` is
-    the gold documents to score over. ``seed`` seeds the bootstrap and
+    the reference documents to score over. ``seed`` seeds the bootstrap and
     ``resamples`` is the number of bootstrap resamples over documents (default
     1,000). Returns an :class:`EvalReport` with item precision, recall and F1,
     exact-match rates per field over matched pairs (``low``/``high`` within
     0.5 % relative, null matching only null, other fields exact),
-    document-level guidance-present accuracy, bootstrap 95 % intervals and the
-    most common error kinds. Raises ``ValueError`` for a negative ``resamples``.
+    document-level guidance-presence agreement, bootstrap 95 % intervals and
+    the most common error kinds. Raises ``ValueError`` for a negative
+    ``resamples``.
     """
     if resamples < 0:
         raise ValueError(f"resamples must be zero or positive; got {resamples}")

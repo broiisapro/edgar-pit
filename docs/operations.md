@@ -5,7 +5,7 @@ Two GitHub Actions workflows keep the dataset current without a server:
 | Workflow | Trigger | What it produces |
 |---|---|---|
 | `.github/workflows/refresh.yml` | nightly `43 10 * * *` UTC (02:43 or 03:43 US Pacific) and manual dispatch | a refreshed raw cache in the Actions cache, `build-info.json` and the QA report as artifacts |
-| `.github/workflows/release.yml` | weekly Sunday `17 12 * * *` UTC (04:17 or 05:17 Pacific) and manual dispatch | a full (non-incremental) SEC fetch into the restored cache, then a GitHub Release `data-YYYY-MM-DD` with the DuckDB database, eight Parquet files, `manifest.json`, `build-info.json` and `SHA256SUMS` |
+| `.github/workflows/release.yml` | weekly Sunday `17 12 * * 0` UTC (04:17 or 05:17 Pacific) and manual dispatch | a full (non-incremental) SEC fetch into the restored cache, then a GitHub Release `data-YYYY-MM-DD` with the DuckDB database, nine Parquet files (including `guidance.parquet`), `explorer.duckdb`, `manifest.json`, `build-info.json` and `SHA256SUMS` |
 
 Both are inert until the owner switches them on. Nothing in this repository
 fetches SEC data on a schedule until the two settings in the next section
@@ -128,21 +128,28 @@ with a 180-minute timeout:
 6. `edgarpit export --db build/edgarpit.duckdb --out release` — one Parquet
    file per released table (`fundamentals_pit`, `fundamentals_pit_usd`,
    `ratios_pit`, `events_8k`, `filings`, `filings_text`, `fx_daily`,
-   `facts_raw`) and `manifest.json`, with a fixed row order and fixed writer
-   settings, so the same cache exports byte-identically.
+   `facts_raw`, `guidance`) plus `manifest.json` and `explorer.duckdb`, with a
+   fixed row order and fixed writer settings, so the same cache exports
+   byte-identically. The scheduled jobs have no `LLM_*` settings and the
+   Actions cache holds no recorded LLM responses, so the weekly release's
+   `guidance.parquet` contains regex guidance rows only; the v2.0.0 release
+   built from the live cache contains both LLM and regex rows.
 7. **Assemble the assets** in `assets/`: `edgarpit.duckdb`, `build-info.json`,
-   the eight `.parquet` files, `manifest.json`, then `SHA256SUMS` over all of
-   them, verified immediately with `sha256sum -c SHA256SUMS`. The same step
-   writes `meta/release-tag.txt` (`data-$(date -u +%F)`) and
-   `meta/release-notes.md`, the stranger-facing release text.
+   the nine `.parquet` files, `explorer.duckdb`, `manifest.json`, then
+   `SHA256SUMS` over all of them, verified immediately with
+   `sha256sum -c SHA256SUMS`. The same step writes `meta/release-tag.txt`
+   (`data-$(date -u +%F)`) and `meta/release-notes.md`, the stranger-facing
+   release text (including the regex-only `guidance.parquet` description).
 8. **Upload** `assets/` and `meta/` as the `release-assets` artifact (7 days),
    plus `build/build-info.json` and `build/qa.txt` as `release-report`
    (14 days, uploaded even when the job failed).
 
 The second job, `publish`, is the only job with `contents: write` and a
 30-minute timeout. It downloads the artifact and runs `gh release create` with
-the tag, the notes file and every asset, targeting the commit the run was built
-from so the tag records which code produced the data. If a release with that tag
+the tag, the notes file, `--latest=false` and every asset, targeting the commit
+the run was built from so the tag records which code produced the data.
+`--latest=false` keeps a weekly data release from replacing the v2.0.0 code
+release as the repository's latest release. If a release with that tag
 already exists it fails with a message instead of overwriting: published data
 releases are immutable, so a re-run on the same day waits for the next weekly
 run. That also keeps release tags append-only, like the `epic-NN-complete` tags.
@@ -344,14 +351,18 @@ with a partial tree.
 - `refresh-report` artifact: `build-info.json` (package version, table row
   counts, raw-cache document counts, SEC fetch range) and `qa.txt` (coverage,
   restatements, imputed timestamps, anomalies, key uniqueness). Kept 14 days.
-- GitHub Release `data-YYYY-MM-DD`: `edgarpit.duckdb`, the eight Parquet files
+- GitHub Release `data-YYYY-MM-DD`: `edgarpit.duckdb`, the nine Parquet files
   (`fundamentals_pit.parquet`, `fundamentals_pit_usd.parquet`,
   `ratios_pit.parquet`, `events_8k.parquet`, `filings.parquet`,
-  `filings_text.parquet`, `fx_daily.parquet`, `facts_raw.parquet`),
-  `manifest.json`, `build-info.json` and `SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` in the directory holding the files. The release
-  page also carries the query snippet and the point-in-time rule, so a
-  stranger who lands there knows what the numbers are.
+  `filings_text.parquet`, `fx_daily.parquet`, `facts_raw.parquet`,
+  `guidance.parquet`), `explorer.duckdb`, `manifest.json`, `build-info.json`
+  and `SHA256SUMS`. Weekly scheduled releases have no `LLM_*` settings or
+  recorded LLM responses, so their `guidance.parquet` contains regex guidance
+  rows only; the v2.0.0 release built from the live cache has both sources.
+  Verify a download with `sha256sum -c SHA256SUMS` in the directory holding
+  the files. The release page also carries the query snippet and the
+  point-in-time rule, so a stranger who lands there knows what the numbers
+  are.
 
 ## Security posture
 
@@ -373,8 +384,10 @@ with a partial tree.
 
 The workflows use the Phase 2 command surface documented in
 `docs/architecture.md` §12: `fetch --incremental`, `fetch-text`, `fx`,
-`asof --currency USD` and the Phase 2 sections of `qa`. The commands exist on
-`main`; the workflows stay disabled until `REFRESH_ENABLED` is set. The first
+`asof --currency USD` and the Phase 2 sections of `qa`. Their builds also
+produce the Phase 3 `guidance.parquet` (regex-only in scheduled runs) and the
+slim `explorer.duckdb`. The commands exist on `main`; the workflows stay
+disabled until `REFRESH_ENABLED` is set. The first
 enabled refresh is a cold backfill (see above) and should be run by hand and
 watched; after it, the nightly schedule only fetches what changed and the
 weekly release re-reads everything once.
