@@ -2,7 +2,7 @@
 
 The tests cover gold-set validation (decision A-48), one-to-one item matching,
 per-field exact-match rates including the 0.5 % tolerance boundary, document
-level guidance-present accuracy, deterministic bootstrap intervals, the
+level guidance-presence agreement, deterministic bootstrap intervals, the
 confusion summary and the replay-only ``run_eval`` command body with the
 split-discipline guard.
 """
@@ -622,8 +622,16 @@ def test_report_json_and_markdown_are_deterministic_and_complete() -> None:
     assert data["sources"]["pred"]["field_exact_counts"]["low"] == {"correct": 1, "total": 1}
     markdown = report.to_markdown()
     assert markdown == report.to_markdown()
-    for needle in ("precision", "recall", "F1", "guidance-present", "field", "wrong_scale"):
+    for needle in (
+        "precision",
+        "recall",
+        "F1",
+        "guidance-presence agreement",
+        "field",
+        "wrong_scale",
+    ):
         assert needle in markdown
+    assert "guidance-present accuracy" not in markdown
 
 
 # ---------------------------------------------------------------------------

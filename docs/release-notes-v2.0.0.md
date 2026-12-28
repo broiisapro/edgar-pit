@@ -83,11 +83,15 @@ matching by `(metric, period_type, fiscal_year, fiscal_quarter)`:
 | regex | regex-v4 | 262 | 129 | 0.492 | 0.351 | 0.410 (0.333–0.484) | 0.821 |
 
 These are **agreement with the reference labels, not accuracy against human
-judgement**. The 95 % intervals are 1,000-resample bootstrap intervals over
-documents with seed 0. Dev numbers (LLM F1 0.940, regex F1 0.632) are tuning
-numbers, not held-out results; the full per-field table, the 12-case error
-analysis and the recording cost (231 API requests, 2,354,245 stored tokens for
-the session; test recordings 745,254 prompt + 484,952 completion tokens) are in
+judgement**. Two cautions sit next to the headline F1: item matching ignores
+`basis`, and the LLM's `basis` agrees on only 0.735 of matched items (85
+wrong-basis cases), so GAAP/non-GAAP labels need care; and agreement fell from
+dev to test — LLM F1 0.940 to 0.851 and regex 0.632 to 0.410 — so the dev
+numbers were optimistic from tuning. The 95 % intervals are 1,000-resample
+bootstrap intervals over documents with seed 0; the full per-field table, the
+12-case error analysis and the recording cost (231 API requests, 2,354,245
+stored tokens for the session; test recordings 745,254 prompt + 484,952
+completion tokens) are in
 [`docs/epic-09-evaluation.md`](epic-09-evaluation.md).
 
 ### Full-universe live run
@@ -144,6 +148,12 @@ explorer.duckdb
 its `explorer_database` entry records the explorer database's file name,
 `bytes`, `sha256` and materialised tables. The release also attaches
 `edgarpit.duckdb`, `build-info.json` and `SHA256SUMS`.
+
+**Weekly data releases carry regex guidance only.** The scheduled workflows
+have no `LLM_*` settings and the Actions cache holds no recorded LLM responses,
+so a `data-YYYY-MM-DD` release contains regex guidance rows only. The v2.0.0
+release is built from the live cache and contains both LLM and regex rows;
+filter on `source` when comparing a weekly release with this note.
 
 **Read surface additions:** `query.guidance(identifier, asof_ts, *, metric=None,
 source="llm", db=None)`, `GET /guidance` (same filters; 404 unknown issuer, 422
@@ -234,6 +244,18 @@ for the full workflow and the live-run numbers.
   250-issuer universe; older filings and other filers are not covered. 890 of
   2,842 selected documents produced zero LLM items, and 288 LLM items were
   dropped (129 no evidence, 159 invalid).
+- **Guidance table coverage and quirks (checked on the live export).** LLM
+  rows cover 130 of the 250 issuers and only releases accepted since
+  2022-01-01 (earliest 2022-01-11); regex rows cover 136 issuers and releases
+  since 2014-06 (earliest 2014-06-12). **179 regex rows** carry a fiscal year
+  more than one year before the filing year (as early as 1928), so filter
+  regex rows by year. **Growth guidance is stored under `revenue`/`eps_*`
+  with `unit = 'percent'`** (live export: 932 `revenue`, 165 `eps_diluted`
+  and 246 `eps_adjusted` rows — 1,343 total), so always filter on `unit`. At
+  least one LLM row is mis-typed: BLCO `0001860742-23-000012`
+  (`ex991q1-2023.htm`) stores "Adjusted EBITDA (non-GAAP)" of $700–$750
+  million as `metric = 'eps_adjusted'` with `unit = 'USD/shares'`, so guard
+  `eps_adjusted` queries for this case.
 - **One configured endpoint and one prompt version.** No vendor or model name
   is stored; the scores describe the shipped `prompt-v4` / `regex-v4` versions
   and recorded responses, not a named model or LLM extraction in general. The

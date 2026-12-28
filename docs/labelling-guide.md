@@ -2,8 +2,11 @@
 
 This guide explains how to label the press releases in
 `tests/fixtures/guidance/sample.csv` with `edgarpit label` and what counts as a
-forward-guidance item. The labels are the human ground truth for the guidance
-extractor evaluation; consistency matters more than speed.
+forward-guidance item. The labels are a reference set produced by an LLM
+annotator (a different model from the extractor under evaluation) and not
+reviewed by a person; every score is agreement with those reference labels,
+never accuracy against human judgement, and consistency matters more than
+speed.
 
 ## Running the labeller
 

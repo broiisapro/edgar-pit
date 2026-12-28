@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build the deterministic guidance gold-set sample (decision A-48, issue #146).
+"""Build the deterministic guidance reference-set sample (decision A-48, issue #146).
 
-``tests/fixtures/guidance`` holds a fixed sample of 160 press releases to be
-labelled by hand, plus the cleaned text of every sampled document. The sample is
-a pure function of the live database and the seed::
+``tests/fixtures/guidance`` holds a fixed sample of 160 press releases for a
+reference set produced by an LLM annotator (a different model from the extractor
+under evaluation) and not reviewed by a person, plus the cleaned text of every
+sampled document. The sample is a pure function of the live database and the
+seed::
 
     uv run python tools/build_guidance_sample.py \
         --db build-live/edgarpit.duckdb --out tests/fixtures/guidance
