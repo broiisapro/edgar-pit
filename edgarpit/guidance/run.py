@@ -34,7 +34,13 @@ from pandera.errors import SchemaError
 from edgarpit.config import Settings
 from edgarpit.guidance import llm_extract, regex_extract
 from edgarpit.guidance.llm_extract import DocContext
-from edgarpit.llm.provider import LLMProvider, LLMProviderError, ProviderMode, request_key
+from edgarpit.llm.provider import (
+    LLMAllowanceExhaustedError,
+    LLMProvider,
+    LLMProviderError,
+    ProviderMode,
+    request_key,
+)
 from edgarpit.rawcache import RawCache
 
 _NEW_YORK = ZoneInfo("America/New_York")
@@ -411,7 +417,9 @@ def _extract_llm_report(
     once a provider request is attempted. Provider errors before any HTTP call
     (missing or invalid live settings) do not count as requests. Provider,
     parse and schema failures count in ``failures`` and processing continues
-    with the next document.
+    with the next document, except that a used-up allowance
+    (:class:`LLMAllowanceExhaustedError`) stops the run immediately with a
+    message carrying the counts so far and the cache intact for a rerun.
     """
     cache = RawCache(data_dir)
     try:
@@ -421,10 +429,11 @@ def _extract_llm_report(
     documents = len(releases)
     requests = 0
     cached = 0
+    recorded = 0
     items = 0
     dropped = 0
     failures = 0
-    for release, ctx in zip(releases, contexts, strict=True):
+    for processed, (release, ctx) in enumerate(zip(releases, contexts, strict=True), start=1):
         messages = llm_extract.build_messages(release.text)
         key = request_key(
             messages,
@@ -439,6 +448,13 @@ def _extract_llm_report(
             requests += 1
         try:
             _frame, stats = llm_extract.extract_llm(release.text, ctx, provider)
+        except LLMAllowanceExhaustedError as error:
+            failures += 1
+            raise LLMAllowanceExhaustedError(
+                f"{error}; stopped at document {processed} of {documents} "
+                f"({recorded} recorded, {cached} cached, {items} items, {failures} failures); "
+                "the cache keeps the responses recorded so far and a rerun resumes"
+            ) from None
         except LLMProviderError as error:
             if planned_request and _is_before_request(error):
                 requests -= 1
@@ -446,7 +462,11 @@ def _extract_llm_report(
             continue
         except (ValueError, SchemaError):
             failures += 1
+            if planned_request:
+                recorded += 1
             continue
+        if planned_request:
+            recorded += 1
         items += stats.items
         dropped += stats.dropped_no_evidence + stats.dropped_invalid
     return ExtractRunReport(
@@ -509,9 +529,13 @@ def extract_guidance(
     increments ``cached`` without a request; an absent response in ``record``
     or ``live`` mode is sent to the provider; provider, parse and schema errors
     are counted in ``failures`` for that document and processing continues.
-    Returns an :class:`ExtractRunReport`. Raises :class:`ValueError` for a
-    malformed argument, an invalid accession or a database missing the read
-    tables; raises ``duckdb.Error`` only for an unreadable database connection.
+    A used-up allowance (:class:`LLMAllowanceExhaustedError` in ``record`` or
+    ``live`` mode) stops the run at that document and raises it with a message
+    carrying the counts so far, leaving the recorded responses in the cache for
+    a rerun. Returns an :class:`ExtractRunReport`. Raises :class:`ValueError`
+    for a malformed argument, an invalid accession or a database missing the
+    read tables; raises ``duckdb.Error`` only for an unreadable database
+    connection.
     """
     validated_source = source
     validated_mode = mode

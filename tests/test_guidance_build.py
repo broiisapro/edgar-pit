@@ -412,8 +412,8 @@ def test_build_from_raw_derives_both_sources_from_a_cache_and_the_stored_text(
     db = build_from_raw(cache_root, tmp_path / "out")
 
     info = json.loads((tmp_path / "out" / BUILD_INFO_NAME).read_text(encoding="utf-8"))
-    assert info["tables"]["raw.guidance"] == 10
-    assert info["tables"]["main.guidance_pit"] == 10
+    assert info["tables"]["raw.guidance"] == 21
+    assert info["tables"]["main.guidance_pit"] == 21
     con = duckdb.connect(str(db))
     try:
         con.execute("SET TimeZone='UTC'")

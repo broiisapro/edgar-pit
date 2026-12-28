@@ -550,7 +550,8 @@ a CIK outside the universe keeps a null ticker. The storage model adds it to
 - **Settings from the environment only:** `LLM_BASE_URL`, `LLM_MODEL`,
   `LLM_API_KEY` (a `SecretStr`; never logged, never stored, never in a
   representation) and the optional `LLM_EXTRA_HEADERS` (a JSON object of header
-  names to values). `.env.example` carries placeholders only
+  names to values) and `LLM_TIMEOUT_SECONDS` (per-request timeout in seconds,
+  default 300, must be positive). `.env.example` carries placeholders only
   (`LLM_MODEL=<model-id>`).
 - **Request key:** `<accession>__<request-sha12>`, where the 12 lowercase hex
   characters are the beginning of the SHA-256 of the canonical request JSON
@@ -565,12 +566,16 @@ a CIK outside the universe keeps a null ticker. The storage model adds it to
 - **Modes:** `recorded` (default; reads the latest cached body for the key and
   raises `MissingRecordingError` naming the key when absent), `record` and
   `live` (POST `{LLM_BASE_URL}/chat/completions` with the bearer key, JSON
-  response format, model, messages, temperature 0 and max tokens; at most 1
-  request per second through the repository limiter with tenacity retries on
-  429, 5xx and timeouts, never retrying other 4xx). A cached response is reused
-  in every mode, so a request is never paid for twice. Missing live settings
-  raise `LLMProviderError` naming the missing variable and never its value; a
-  non-JSON body or empty choice raises too.
+  response format, model, messages, temperature 0 and max tokens, and the
+  configured timeout; at most 1 request per second through the repository
+  limiter with tenacity retries on 5xx and timeouts and one short retry on 429,
+  never retrying other 4xx). A cached response is reused in every mode, so a
+  request is never paid for twice. A response whose `finish_reason` is not
+  `stop` is never stored or reused and is reported as an `LLMProviderError`; a
+  persistent 429 raises `LLMAllowanceExhaustedError`, which stops
+  `extract-guidance` at that document with the counts so far. Missing live
+  settings raise `LLMProviderError` naming the missing variable and never its
+  value; a non-JSON body or empty choice raises too.
 - **Build stays a function of the raw cache (A-37):** `build` derives
   `raw.guidance` source `llm` rows from cached responses whose key matches the
   current `PROMPT_VERSION`, and source `regex` rows from the deterministic
@@ -582,15 +587,15 @@ a CIK outside the universe keeps a null ticker. The storage model adds it to
 
 ## 14. Extraction and normaliser rules (decision A-47)
 
-- **Prompt:** `edgarpit/guidance/prompts/prompt-v1.md` carries the instructions
+- **Prompt:** `edgarpit/guidance/prompts/<version>.md` carries the instructions
   and JSON output schema for A-45 items with short worked examples written from
-  scratch and no model or vendor names. `PROMPT_VERSION = "prompt-v1"` names the
-  versioned prompt; later tuned versions add files and bump the constant.
+  scratch and no model or vendor names. `PROMPT_VERSION` names the
+  active version; tuned versions add files and bump the constant.
 - **Message selection:** `build_messages(text)` returns the system message
   (instructions/schema) plus one user message with the cleaned text passages,
   guidance-bearing sentences first (sentences with outlook/guidance/expects/
   anticipates/forecast/range wording and a number) and the rest after, capped
-  at about 12 000 characters (near 3 000 input tokens).
+  at about 16 000 characters (near 4 000 input tokens).
 - **`parse_response(content, text, ctx)`:** accepts strict JSON (or a JSON
   object in a Markdown code fence), validates every item against the A-45 JSON
   schema, normalises amounts, units, periods and metrics through

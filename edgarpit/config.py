@@ -48,7 +48,9 @@ class Settings(BaseSettings):
 
     The optional Phase 3 LLM provider settings come from ``LLM_BASE_URL``,
     ``LLM_MODEL``, ``LLM_API_KEY`` and ``LLM_EXTRA_HEADERS`` (a JSON object of
-    extra HTTP header names to values; decision A-46). ``llm_api_key`` is a
+    extra HTTP header names to values; decision A-46), plus
+    ``LLM_TIMEOUT_SECONDS`` (the per-request timeout, default 300 seconds;
+    must be positive). ``llm_api_key`` is a
     :class:`~pydantic.SecretStr`, so it is masked in ``repr`` and dumps and is
     read through ``get_secret_value()`` only when a live request is made.
     """
@@ -74,3 +76,4 @@ class Settings(BaseSettings):
     llm_model: str | None = None
     llm_api_key: SecretStr | None = None
     llm_extra_headers: dict[str, str] = Field(default_factory=dict)
+    llm_timeout_seconds: float = Field(default=300.0, gt=0)
