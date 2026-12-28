@@ -9,6 +9,7 @@ tested directly.
 
 from __future__ import annotations
 
+import html
 import json
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -261,13 +262,15 @@ def _insert(con: duckdb.DuckDBPyConnection, table: str, frame: pl.DataFrame) -> 
         con.unregister("_explorer_frame")
 
 
-def build_db(*, path: Path) -> None:
+def build_db(*, path: Path, text_rows: list[doubles.FilingsTextRow] | None = None) -> None:
     """Write a database with the v1 tables and both Phase 2 read models."""
     con = pit_tables.build_pit_db(FUNDAMENTALS, EVENTS, path=path)
     try:
         con.execute(doubles.FUNDAMENTALS_PIT_USD_DDL)
         _insert(con, "main.fundamentals_pit_usd", doubles.fundamentals_pit_usd_frame(USD_ROWS))
-        doubles.create_filings_text_tables(con, doubles.filings_text_frame(TEXT_ROWS))
+        doubles.create_filings_text_tables(
+            con, doubles.filings_text_frame(TEXT_ROWS if text_rows is None else text_rows)
+        )
     finally:
         con.close()
 
@@ -514,3 +517,43 @@ def test_a_v1_database_keeps_the_original_page(
     at.run()
     assert versions_table(at)["unit"].tolist() == ["CAD", "CAD"]
     assert at.get("vega_lite_chart")
+
+
+def test_inline_markdown_escape_keeps_filing_text_literal() -> None:
+    text = "revenue $51.5 *x* _y_ `z` [a](https://example.com) <b> ~s~ :smile: & \\"
+    escaped = explorer._escape_inline_markdown(text)
+
+    assert html.unescape(escaped) == text
+    for char in "$*_`<>~:[]\\":
+        assert char not in escaped
+    assert "\n" not in explorer._escape_inline_markdown("- bullet\n# heading")
+    assert explorer._escape_inline_markdown("- bullet").startswith("&#45;")
+    assert "&#35; heading" in explorer._escape_inline_markdown("# heading")
+
+
+def test_text_expander_label_escapes_filing_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document = "a_b*c$d`e[f]<g~h:i.htm"
+    text = "A short filing section."
+    rows = [
+        doubles.FilingsTextRow(
+            accession=AAPL_8K,
+            document=document,
+            section="2.02",
+            section_order=1,
+            acceptance_ts=AAPL_8K_ACCEPTED,
+            text=text,
+        )
+    ]
+    path = tmp_path / "special-label.duckdb"
+    build_db(path=path, text_rows=rows)
+    monkeypatch.setenv("EDGARPIT_DB", str(path))
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    expected = f"{document} · section 2.02 ({len(text)} characters)"
+    assert not at.exception
+    label = next(element.label for element in at.get("expander"))
+    assert label == explorer._escape_inline_markdown(expected)
+    assert html.unescape(label) == expected
