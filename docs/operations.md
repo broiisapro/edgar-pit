@@ -81,7 +81,10 @@ One job, `refresh`, on `ubuntu-24.04` with a 360-minute timeout. In order:
    raw cache, skipping whatever is already cached. It reads the database only
    to choose the accessions; it writes nothing to it. The text sections are
    built by the next step, so the database stays a pure function of the cache
-   (decision A-37).
+   (decision A-37). An index page or document that cannot be used (a parse
+   error or a server error that remains after retries) is recorded with its
+   accession and reason and the run continues; see [the failure
+   rule](#failure-rule-isolated-failures-and-systemic-outages).
 6. `edgarpit fx --out data` — request the Bank of Canada `FXUSDCAD` series
    once; the body is stored in the cache only when it differs from the latest
    copy, so an unchanged series adds no file.
@@ -116,7 +119,9 @@ with a 180-minute timeout:
    late XBRL correction that added no filing cannot stay hidden behind the
    nightly probe for more than a week. Headers and 8-K documents are
    immutable and cached, so this costs about one submissions and one
-   companyfacts request per issuer, not a cold backfill.
+   companyfacts request per issuer, not a cold backfill. An issuer that still
+   fails after retries is recorded and the run continues; the exit code
+   follows [the failure rule](#failure-rule-isolated-failures-and-systemic-outages).
 4. `edgarpit build --data data --out build`.
 5. `edgarpit qa --db build/edgarpit.duckdb | tee build/qa.txt`. A key violation
    exits 1 and stops the job here, so nothing is exported or published.
@@ -151,14 +156,43 @@ common ones:
 
 - **`Check SEC_USER_AGENT` failed** — the secret is missing or empty. Set it
   and re-run; nothing was fetched.
-- **`Fetch (incremental)` failed** — one or more issuers failed (a final HTTP
-  error after retries, malformed JSON, a schema violation). The step prints a
-  per-issuer table first and exits 1. The cache still holds every response
-  that succeeded, and the `Save raw cache` step runs anyway, so the next run
-  picks up where this one stopped.
-- **`Fetch (full)` failed** (release only) — the same failure on the weekly
-  full fetch. The release stops before QA and publishes nothing; the nightly
-  refresh keeps the cache current in the meantime.
+- **`Fetch (incremental)` failed** — more than 5% of the issuers attempted
+  failed, or SEC answered 403 (blocked access). Each failed issuer (a final
+  HTTP or transport error after retries, malformed JSON, a schema violation,
+  a non-404 header error) was still recorded on its own: stderr lists
+  `error: <cik>: ...`, the table marks its status `failed`, and a
+  `failure rule:` line gives the failed count and percentage. The cache
+  still holds every response that succeeded, and the `Save raw cache` step
+  runs anyway, so the next run picks up where this one stopped. One failed
+  issuer among 250 is 0.4% and does not fail the run; its missing header
+  falls back to `filing_date_eod` (decision A-1) and the next full fetch
+  retries it.
+- **`Fetch (full)` failed** (release only) — the same failure rule on the
+  weekly full fetch. The release stops before QA and publishes nothing; the
+  nightly refresh keeps the cache current in the meantime. One failed issuer
+  below the 5% share is recorded and the release continues with the fallback
+  acceptance time for its missing header.
+- **`Fetch filing text` failed** — the `fetch-text` report prints 404s and
+  unusable pages/documents separately. `failed: N (not found this run)` counts
+  index pages or documents that answered 404 (each on stderr as
+  `  not found: <key>`); those are the normal pre-2014 missing indexes and
+  never fail the run. `unusable: M (server or parse errors this run)` counts
+  index pages or documents that could not be used, each on stderr as
+  `  unusable: <key>: <reason>` where `<key>` is the accession for an index
+  page or `<accession>__<filename>` for a document and `<reason>` is for
+  example `index page: HTTP 502`, `document <filename>: HTTP 502` or the
+  parser's message. The run continues past each one and exits 1 only when
+  more than 5% of the filings attempted have an unusable page or document
+  (the `failure rule:` line then goes to stderr), or immediately on missing
+  settings (exit 2) or blocked access (HTTP 403).
+- **The build logs unusable cached filings** — a cached filing index page
+  that cannot be parsed is skipped and counted with
+  `CIK ...: skipped N accession(s) whose cached filing index could not be
+  parsed (first five: ...)`, and a filing whose index names a document that
+  is not in the cache is skipped and counted with
+  `CIK ...: skipped N accession(s) with a missing cached document (first
+  five: ...)`. Those filings contribute no `raw.filings_text` rows rather
+  than partial or wrong text; the build continues.
 - **`Restore raw cache` failed** (release only) — there is no cache to publish
   from: the refresh has not run since the cache was last evicted, or never
   ran, or `REFRESH_ENABLED` has been `false` throughout. Run the refresh first.
@@ -172,6 +206,32 @@ common ones:
   section). Completed steps are not lost: the next run restores the cache and
   continues. `refresh-report` and `release-report` are uploaded even when a job
   fails, so the QA text of a failed run is always available.
+
+## Failure rule: isolated failures and systemic outages
+
+`fetch` and `fetch-text` never turn one bad issuer or filing into a red
+scheduled run, and never report a real outage as success:
+
+- **Isolated failures are tolerated.** A failed issuer in `fetch` (after its
+  retries) or an unusable index page or document in `fetch-text` is recorded
+  with its identifier and reason, printed in the report, and the run
+  continues. The run is a success while **at most 5%** of the items attempted
+  this run failed; exactly 5% is tolerated and more than 5% is systemic. In
+  `fetch` the share is failed issuers over issuers attempted (the rows of the
+  report). In `fetch-text` it is distinct filings with at least one unusable
+  index or document over the selected filings actually attempted this run
+  (filings skipped because their index page is recorded absent are not
+  attempted; 404s are reported separately and are not unusable failures).
+  Both commands word the line the same way: `failure rule: 1 of 250 issuers
+  failed (0.4%), within the 5% tolerated share` on stdout when tolerated, or
+  the same line with `above the 5% tolerated share` on stderr and exit 1 when
+  not.
+- **Always systemic, whatever the share.** Missing or malformed
+  `SEC_USER_AGENT` exits 2 before any request; HTTP 403 blocked access exits 1
+  (`failure rule: blocked access (HTTP 403) is systemic` for `fetch`, the
+  `SecAccessDenied` message for `fetch-text`); a database without
+  `raw.events_8k` or a universe with an unresolved CIK exits 1 without
+  fetching.
 
 Both workflows share one `concurrency` group, `edgarpit-scheduled`, with
 `cancel-in-progress: false`: a run that starts while either workflow is going
