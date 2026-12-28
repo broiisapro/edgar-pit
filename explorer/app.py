@@ -45,6 +45,7 @@ headlessly with ``streamlit.testing.v1.AppTest``.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import re
@@ -96,6 +97,30 @@ CACHE_DIRNAME = "edgarpit-explorer"
 
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 _FETCH_STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
+_ENTITY_ENCODING = {
+    "\\": "&#92;",
+    "`": "&#96;",
+    "*": "&#42;",
+    "_": "&#95;",
+    "[": "&#91;",
+    "]": "&#93;",
+    "<": "&#60;",
+    ">": "&#62;",
+    "~": "&#126;",
+    "$": "&#36;",
+    ":": "&#58;",
+    "&": "&#38;",
+    "{": "&#123;",
+    "}": "&#125;",
+    "|": "&#124;",
+    "!": "&#33;",
+    "#": "&#35;",
+    "@": "&#64;",
+}
+_TYPOGRAPHY_RE = re.compile(r"(^|\s)(<->|->|<-|--|>=|<=|~=)(?=\s|$)")
+_ICON_RE = re.compile(r":(streamlit|material_\w+):")
+_LEADING_BULLET_RE = re.compile(r"^(\s*)([-+])(?=\s)")
+_ORDERED_LIST_RE = re.compile(r"^(\s*\d+)([.)])(?=\s)")
 
 
 class ReleaseDownloadError(RuntimeError):
@@ -139,6 +164,63 @@ def filing_url(cik: str, accession: str) -> str:
         f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
         f"{accession.replace('-', '')}/{accession}-index.htm"
     )
+
+
+def _filing_link_html(cik: str, accession: str) -> str:
+    """Return the raw-HTML link to the EDGAR filing index for one filing."""
+    url = html.escape(filing_url(cik, accession), quote=True)
+    return f'<a href="{url}" target="_blank" rel="noopener noreferrer">filing index</a>'
+
+
+def _html_text(text: str) -> str:
+    """Return database or filing text as literal content of a raw-HTML block.
+
+    Escapes HTML markup so nothing in ``text`` can become an element or
+    attribute, encodes line breaks so they neither end the Markdown HTML block
+    nor collapse into spaces, and protects the ``:material/`` prefix that
+    Streamlit rewrites in every Markdown source before parsing. Other Markdown,
+    LaTeX, emoji and colour syntax is inert inside a raw-HTML block.
+    """
+    escaped = html.escape(text, quote=False)
+    escaped = escaped.replace(":material/", "&#58;material/")
+    return escaped.replace("\r\n", "&#10;").replace("\r", "&#13;").replace("\n", "&#10;")
+
+
+def _escape_inline_markdown(text: str) -> str:
+    """Encode database or filing text so Markdown shows it literally inline.
+
+    Every character that can start Markdown formatting, a link, HTML, a math
+    formula, a Streamlit colour directive, an emoji shortcode or an entity is
+    replaced by a numeric character reference, and leading block markers, line
+    breaks and tabs are encoded too so the value stays one inline run. A
+    zero-width space is placed inside the few tokens Streamlit transforms after
+    parsing (typographic arrows and dashes, and the Material and logo icon
+    spellings) so they render their original characters unchanged.
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _TYPOGRAPHY_RE.sub(
+        lambda match: match.group(1) + match.group(2)[0] + "\u200b" + match.group(2)[1:],
+        normalized,
+    )
+    normalized = _ICON_RE.sub(lambda match: ":\u200b" + match.group(1) + ":", normalized)
+    forced = {
+        match.start(2)
+        for pattern in (_LEADING_BULLET_RE, _ORDERED_LIST_RE)
+        for match in pattern.finditer(normalized)
+    }
+    parts: list[str] = []
+    for index, char in enumerate(normalized):
+        if char == "\n":
+            parts.append("&#10;")
+        elif char == "\t":
+            parts.append("&#9;")
+        elif index in forced or char in _ENTITY_ENCODING:
+            parts.append(_ENTITY_ENCODING.get(char, f"&#{ord(char)};"))
+        elif char == "." and normalized[max(0, index - 3) : index].lower() == "www":
+            parts.append("&#46;")
+        else:
+            parts.append(char)
+    return "".join(parts)
 
 
 def _status(version: int, restatement_kind: str, known: bool) -> str:
@@ -689,7 +771,7 @@ def main() -> None:
         return
     st.caption(provenance_caption(source.info))
     if source.downloaded:
-        st.caption(f"Reading the released database at {source.path}.")
+        st.caption(f"Reading the released database at {_escape_inline_markdown(str(source.path))}.")
     db_path = source.path
 
     try:
@@ -748,7 +830,10 @@ def main() -> None:
             ),
         )
 
-    st.subheader(f"{issuer} — {field if field is not None else 'no fields'}")
+    st.subheader(
+        f"{_escape_inline_markdown(issuer)} — "
+        f"{_escape_inline_markdown(field) if field is not None else 'no fields'}"
+    )
     if field is None:
         st.info("This issuer has no fundamental values in the database.")
     else:
@@ -756,11 +841,14 @@ def main() -> None:
         if not rows:
             if currency == "USD":
                 st.info(
-                    f"No {period} versions of {field} could be converted to USD for this "
-                    "issuer (a value needs a CAD or USD currency and a published FX rate)."
+                    f"No {period} versions of {_escape_inline_markdown(field)} could be "
+                    "converted to USD for this issuer (a value needs a CAD or USD currency "
+                    "and a published FX rate)."
                 )
             else:
-                st.info(f"No {period} versions of {field} for this issuer.")
+                st.info(
+                    f"No {period} versions of {_escape_inline_markdown(field)} for this issuer."
+                )
         else:
             frame = versions_frame(rows, asof, currency=currency)
             known = int(frame["known_at_asof"].sum())
@@ -815,12 +903,15 @@ def main() -> None:
             )
             for filing in filings:
                 st.markdown(
-                    f"**{filing.accession}** · accepted {_utc_label(filing.acceptance_ts)} · "
-                    f"[filing index]({filing_url(filing.cik, filing.accession)})"
+                    f"<div><strong>{_html_text(filing.accession)}</strong> · "
+                    f"accepted {_utc_label(filing.acceptance_ts)} · "
+                    f"{_filing_link_html(filing.cik, filing.accession)}</div>",
+                    unsafe_allow_html=True,
                 )
                 for section in filing.sections:
                     with st.expander(
-                        f"{section.document} · section {section.section} "
+                        f"{_escape_inline_markdown(section.document)} · section "
+                        f"{_escape_inline_markdown(section.section)} "
                         f"({section.char_count} characters)"
                     ):
                         st.text(section.text)
@@ -870,9 +961,12 @@ def main() -> None:
                 if guidance_row.period_type == "Q":
                     period_label += f" Q{guidance_row.fiscal_quarter}"
                 st.markdown(
-                    f"**{guidance_row.metric} · {period_label}** · "
-                    f"[filing index]({filing_url(guidance_row.cik, guidance_row.accession)}) · "
-                    f"{guidance_row.evidence}"
+                    f"<div><strong>{_html_text(guidance_row.metric)} · "
+                    f"{_html_text(period_label)}</strong> · "
+                    f"{_filing_link_html(guidance_row.cik, guidance_row.accession)} · "
+                    f'<span style="white-space: pre-wrap">'
+                    f"{_html_text(guidance_row.evidence)}</span></div>",
+                    unsafe_allow_html=True,
                 )
 
 

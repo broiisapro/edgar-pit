@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -32,6 +33,14 @@ RAISED_EVIDENCE = (
 )
 MARGIN_EVIDENCE = "We anticipate gross margin of approximately 46.5% for the first quarter."
 EPS_EVIDENCE = "We expect fiscal 2026 adjusted earnings per share of C$14.25."
+DOLLARS_EVIDENCE = (
+    "The Company expects fiscal 2027 revenue between $51.5 billion and $53.5 billion."
+)
+SPECIAL_CHARS_EVIDENCE = (
+    "Guidance: *before* _taxes_ `net` [link](https://example.com/a) <b>bold</b> "
+    "~~old~~ :smile: :red[red] :blue-background[bg] :material/home: :streamlit: "
+    "-- -> >= <= ~= & line one\n- leading bullet\n# leading heading"
+)
 
 ROWS = [
     doubles.GuidanceRow(
@@ -144,13 +153,54 @@ EVENTS = [
 ]
 
 
-def build_db(path: Path) -> Path:
+def build_db(path: Path, rows: list[doubles.GuidanceRow] | None = None) -> Path:
     con = pit_tables.build_pit_db(FUNDAMENTALS, EVENTS, path=path)
     try:
-        doubles.create_guidance_tables(con, doubles.guidance_frame(ROWS))
+        doubles.create_guidance_tables(con, doubles.guidance_frame(ROWS if rows is None else rows))
     finally:
         con.close()
     return path
+
+
+SPECIAL_ROWS = [
+    doubles.GuidanceRow(
+        cik=AAPL_CIK,
+        accession=A1,
+        document="a8kexhibit991.htm",
+        acceptance_ts=T1,
+        metric="revenue",
+        metric_text="total revenue",
+        basis="gaap",
+        period_type="Q",
+        fiscal_year=2026,
+        fiscal_quarter=1,
+        low=51_500_000_000.0,
+        high=53_500_000_000.0,
+        qualifier="range",
+        unit="USD",
+        currency="USD",
+        evidence=DOLLARS_EVIDENCE,
+    ),
+    doubles.GuidanceRow(
+        cik=AAPL_CIK,
+        accession=A1,
+        document="a8kexhibit991.htm",
+        acceptance_ts=T1,
+        item_no=2,
+        metric="gross_margin",
+        metric_text="gross margin",
+        basis="gaap",
+        period_type="Q",
+        fiscal_year=2026,
+        fiscal_quarter=1,
+        low=46.5,
+        high=46.5,
+        qualifier="approximately",
+        unit="percent",
+        currency=None,
+        evidence=SPECIAL_CHARS_EVIDENCE,
+    ),
+]
 
 
 @pytest.fixture
@@ -316,3 +366,72 @@ def test_a_database_without_guidance_hides_the_panel(
     assert "Guidance" not in [subheader.value for subheader in at.subheader]
     assert all(radio.label != "Guidance source" for radio in at.sidebar.radio)
     assert not has_guidance_table(at)
+
+
+def _evidence_span(line: str) -> str:
+    start_marker = '<span style="white-space: pre-wrap">'
+    end_marker = "</span></div>"
+    assert line.startswith("<div>")
+    assert line.endswith(end_marker)
+    start = line.index(start_marker) + len(start_marker)
+    return line[start : -len(end_marker)]
+
+
+def test_html_text_escapes_markup_breaks_and_material_slash() -> None:
+    text = 'a $1 *b* <c> & d\n# e :material/home: "q"'
+    assert explorer._html_text(text) == (
+        'a $1 *b* &lt;c&gt; &amp; d&#10;# e &#58;material/home: "q"'
+    )
+
+
+def test_guidance_evidence_is_shown_as_literal_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = build_db(tmp_path / "special.duckdb", SPECIAL_ROWS)
+    monkeypatch.setenv("EDGARPIT_DB", str(db_path))
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    lines = [element.value for element in at.markdown]
+    dollars_line = next(line for line in lines if "<strong>revenue · Q 2026 Q1</strong>" in line)
+    special_line = next(
+        line for line in lines if "<strong>gross_margin · Q 2026 Q1</strong>" in line
+    )
+
+    assert dollars_line.startswith("<div>")
+    assert '<a href="https://www.sec.gov/Archives/edgar/data/320193/' in dollars_line
+    assert ">filing index</a>" in dollars_line
+    assert "\n" not in dollars_line
+    assert _evidence_span(dollars_line) == DOLLARS_EVIDENCE
+
+    assert special_line.startswith("<div>")
+    assert "<b>bold</b>" not in special_line
+    assert "&lt;b&gt;bold&lt;/b&gt;" in special_line
+    assert "\n" not in special_line
+    assert "&#10;- leading bullet&#10;# leading heading" in special_line
+    assert ":material/" not in special_line
+    assert "&#58;material/home:" in special_line
+    assert html.unescape(_evidence_span(special_line)) == SPECIAL_CHARS_EVIDENCE
+
+
+def test_guidance_line_keeps_bold_metric_period_and_filing_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = build_db(tmp_path / "keyline.duckdb", SPECIAL_ROWS)
+    monkeypatch.setenv("EDGARPIT_DB", str(db_path))
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    line = next(
+        element.value
+        for element in at.markdown
+        if "<strong>revenue · Q 2026 Q1</strong>" in element.value
+    )
+    assert line.startswith("<div><strong>revenue · Q 2026 Q1</strong> · ")
+    assert (
+        '<a href="https://www.sec.gov/Archives/edgar/data/320193/'
+        '000032019325000080/0000320193-25-000080-index.htm" '
+        'target="_blank" rel="noopener noreferrer">filing index</a>'
+    ) in line
