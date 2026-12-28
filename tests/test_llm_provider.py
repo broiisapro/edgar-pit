@@ -18,6 +18,7 @@ from edgarpit.config import Settings
 from edgarpit.llm import provider
 from edgarpit.llm.provider import (
     LLM_CACHE_ENDPOINT,
+    LLMAllowanceExhaustedError,
     LLMProvider,
     LLMProviderError,
     LLMResponse,
@@ -298,6 +299,106 @@ def test_record_and_live_post_store_only_the_allowed_fields(
             assert b"Authorization" not in data
     assert SECRET not in caplog.text
     assert "Bearer" not in caplog.text
+
+
+def test_timeout_setting_is_configurable_and_positive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert Settings(_env_file=None).llm_timeout_seconds == 300.0
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "240")
+    assert Settings(_env_file=None).llm_timeout_seconds == 240.0
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, llm_timeout_seconds=bad)
+
+    cache = RawCache(tmp_path)
+    instance = LLMProvider(
+        make_settings(llm_timeout_seconds=245.0),
+        cache=cache,
+        mode="live",
+        limiter=RecordingLimiter(),
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(ENDPOINT).mock(
+            return_value=httpx.Response(200, json=completion_payload())
+        )
+        complete(instance)
+    timeouts = route.calls[0].request.extensions["timeout"]
+    assert timeouts["read"] == 245.0
+    assert timeouts["connect"] == 245.0
+
+
+def test_non_stop_finish_reason_is_never_stored_or_reused(tmp_path: Path) -> None:
+    cache = RawCache(tmp_path)
+    limiter = RecordingLimiter()
+    instance = LLMProvider(make_settings(), cache=cache, mode="live", limiter=limiter)
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(ENDPOINT).mock(
+            side_effect=[
+                httpx.Response(200, json=completion_payload(finish_reason="length")),
+                httpx.Response(200, json=completion_payload()),
+            ]
+        )
+        with pytest.raises(LLMProviderError, match="finish reason 'length'"):
+            complete(instance)
+        assert cache.manifest_rows() == []
+        assert not (tmp_path / "raw" / "llm").exists()
+        assert complete(instance) == LLMResponse(
+            content='{"items": []}', finish_reason="stop", prompt_tokens=123, completion_tokens=45
+        )
+        assert route.call_count == 2
+    assert len(cache.manifest_rows()) == 1
+
+
+@pytest.mark.parametrize("mode", ["recorded", "record", "live"])
+def test_cached_non_stop_response_is_never_reused(mode: str, tmp_path: Path) -> None:
+    cache = RawCache(tmp_path)
+    key = request_key(messages(), accession=ACCESSION, extractor_version="prompt-v1")
+    stored = {
+        "content": '{"items": []}',
+        "finish_reason": "length",
+        "prompt_tokens": 5,
+        "completion_tokens": 2,
+    }
+    cache.write(
+        "llm",
+        CIK,
+        key,
+        json.dumps(stored).encode("utf-8"),
+        url=ENDPOINT,
+        http_status=200,
+    )
+    instance = LLMProvider(
+        make_settings(), cache=cache, mode=cast(ProviderMode, mode), limiter=RecordingLimiter()
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(ENDPOINT).mock(
+            return_value=httpx.Response(200, json=completion_payload())
+        )
+        with pytest.raises(LLMProviderError, match="finish reason 'length'"):
+            complete(instance)
+        assert route.call_count == 0
+
+
+def test_persistent_429_stops_after_one_short_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(provider, "_sleep", sleeps.append)
+    cache = RawCache(tmp_path)
+    limiter = RecordingLimiter()
+    instance = LLMProvider(make_settings(), cache=cache, mode="live", limiter=limiter)
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(ENDPOINT).mock(
+            return_value=httpx.Response(429, headers={"Retry-After": "120"})
+        )
+        with pytest.raises(LLMAllowanceExhaustedError, match="HTTP 429"):
+            complete(instance)
+    assert provider.LLM_ALLOWANCE_ATTEMPTS == 2
+    assert route.call_count == 2
+    assert limiter.waits == 2
+    assert sleeps == [provider.LLM_ALLOWANCE_MAX_WAIT_SECONDS]
+    assert cache.manifest_rows() == []
 
 
 def test_cached_response_is_reused_in_every_mode_and_never_paid_twice(tmp_path: Path) -> None:

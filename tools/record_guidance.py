@@ -72,7 +72,6 @@ ISSUERS_ROOT = REPO_ROOT / "tests" / "fixtures" / "sec"
 PLACEHOLDER_URL = "https://llm.example/v1/chat/completions"
 REFUSED_STATUSES = frozenset({401, 402, 403, 429})
 REQUEST_SPACING_SECONDS = 1.0
-RESPONSE_TIMEOUT_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -135,7 +134,6 @@ class RecordingTransport(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         with self._lock:
             self.requests += 1
-        request.extensions["timeout"] = httpx.Timeout(RESPONSE_TIMEOUT_SECONDS).as_dict()
         try:
             response = self._inner.handle_request(request)
         except httpx.ReadTimeout as error:

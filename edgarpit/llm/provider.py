@@ -29,7 +29,6 @@ from edgarpit.sec_client import (
     MAX_ATTEMPTS,
     MAX_BACKOFF_SECONDS,
     MAX_RETRY_AFTER_SECONDS,
-    REQUEST_TIMEOUT_SECONDS,
     _parse_retry_after,
     llm_url,
 )
@@ -41,6 +40,13 @@ LLM_CACHE_ENDPOINT = "llm"
 
 #: Default request-rate ceiling: at most one provider request per second.
 LLM_MAX_REQUESTS_PER_SECOND = 1.0
+
+#: HTTP 429 responses allowed in one request before the allowance is treated as
+#: used up: one short retry, then :class:`LLMAllowanceExhaustedError`.
+LLM_ALLOWANCE_ATTEMPTS = 2
+
+#: Longest wait in seconds before that one retry after HTTP 429.
+LLM_ALLOWANCE_MAX_WAIT_SECONDS = 5.0
 
 # Extra spacing so float rounding can never let one extra request into a
 # rolling one-second window (the same guard the SEC client uses).
@@ -136,6 +142,10 @@ class MissingRecordingError(LLMProviderError):
     """Recorded mode has no cached response for the request key."""
 
 
+class LLMAllowanceExhaustedError(LLMProviderError):
+    """The endpoint's usage allowance is used up: HTTP 429 persisted after one short retry."""
+
+
 class _RetryableStatus(Exception):
     """HTTP 429/5xx response that tenacity may retry."""
 
@@ -164,13 +174,26 @@ class _IntervalLimiter:
 
 
 def _retry_wait(state: RetryCallState) -> float:
-    """Wait before the next attempt: ``Retry-After`` or jittered exponential backoff."""
+    """Wait before the next attempt: ``Retry-After`` or jittered exponential backoff.
+
+    HTTP 429 waits are capped at :data:`LLM_ALLOWANCE_MAX_WAIT_SECONDS` because
+    only one short retry is made before the allowance is reported as exhausted.
+    """
     outcome = state.outcome
+    attempt_number = int(state.attempt_number)
     if outcome is not None:
         error = outcome.exception()
-        if isinstance(error, _RetryableStatus) and error.retry_after is not None:
-            return min(MAX_RETRY_AFTER_SECONDS, max(0.0, error.retry_after))
-    base: float = 0.5 * 2 ** (int(state.attempt_number) - 1)
+        if isinstance(error, _RetryableStatus):
+            if error.status == 429:
+                if error.retry_after is not None:
+                    return min(LLM_ALLOWANCE_MAX_WAIT_SECONDS, max(0.0, error.retry_after))
+                base_429: float = min(
+                    LLM_ALLOWANCE_MAX_WAIT_SECONDS, 0.5 * 2 ** (attempt_number - 1)
+                )
+                return base_429 * random.uniform(0.5, 1.5)
+            if error.retry_after is not None:
+                return min(MAX_RETRY_AFTER_SECONDS, max(0.0, error.retry_after))
+    base: float = 0.5 * 2 ** (attempt_number - 1)
     return min(MAX_BACKOFF_SECONDS, base * random.uniform(0.5, 1.5))
 
 
@@ -193,7 +216,8 @@ def _parse_chat_completion(response: httpx.Response) -> LLMResponse:
     """Parse a Chat Completions HTTP response into an :class:`LLMResponse`.
 
     Raises :class:`LLMProviderError` for a non-JSON body, a non-object payload,
-    an empty or malformed choice list, or a missing/empty assistant content.
+    an empty or malformed choice list, a missing/empty assistant content, or a
+    finish reason other than ``stop``.
     """
     try:
         payload = response.json()
@@ -214,7 +238,9 @@ def _parse_chat_completion(response: httpx.Response) -> LLMResponse:
     if not isinstance(content, str) or not content.strip():
         raise LLMProviderError("LLM response has empty content")
     finish = choice.get("finish_reason")
-    finish_reason = finish if isinstance(finish, str) else ""
+    if finish != "stop":
+        raise LLMProviderError(f"LLM response was incomplete (finish reason {finish!r})")
+    finish_reason = "stop"
     usage = payload.get("usage")
     return LLMResponse(
         content=content,
@@ -245,6 +271,10 @@ def _decode_cached_response(body: bytes, key: str) -> LLMResponse:
         or isinstance(completion_tokens, bool)
     ):
         raise LLMProviderError(f"cached LLM response for {key} is malformed")
+    if finish_reason != "stop":
+        raise LLMProviderError(
+            f"cached LLM response for {key} is incomplete (finish reason {finish_reason!r})"
+        )
     return LLMResponse(
         content=content,
         finish_reason=finish_reason,
@@ -336,7 +366,12 @@ class LLMProvider:
     def _post_with_retries(
         self, url: str, payload: Mapping[str, Any], headers: Mapping[str, str]
     ) -> httpx.Response:
-        """POST ``payload`` to ``url`` with rate limiting and retries."""
+        """POST ``payload`` to ``url`` with rate limiting and retries.
+
+        HTTP 429 gets one short retry; if it persists the provider raises
+        :class:`LLMAllowanceExhaustedError` so a run can stop instead of
+        spending requests document by document.
+        """
         retrying = Retrying(
             stop=stop_after_attempt(MAX_ATTEMPTS),
             wait=_retry_wait,
@@ -344,10 +379,11 @@ class LLMProvider:
             retry=retry_if_exception_type((_RetryableStatus, httpx.TransportError)),
             reraise=True,
         )
+        rate_limited = 0
         try:
             with httpx.Client(
                 transport=self._transport,
-                timeout=REQUEST_TIMEOUT_SECONDS,
+                timeout=self.settings.llm_timeout_seconds,
             ) as client:
                 for attempt in retrying:
                     with attempt:
@@ -360,6 +396,13 @@ class LLMProvider:
                         if candidate.is_success:
                             return candidate
                         if candidate.status_code == 429 or 500 <= candidate.status_code < 600:
+                            if candidate.status_code == 429:
+                                rate_limited += 1
+                                if rate_limited >= LLM_ALLOWANCE_ATTEMPTS:
+                                    raise LLMAllowanceExhaustedError(
+                                        "LLM allowance exhausted: endpoint returned HTTP 429 "
+                                        f"on {rate_limited} attempts"
+                                    )
                             retry_after = _parse_retry_after(candidate.headers.get("Retry-After"))
                             raise _RetryableStatus(candidate.status_code, retry_after)
                         raise LLMProviderError(
@@ -397,9 +440,13 @@ class LLMProvider:
         the key is returned and a missing one raises :class:`MissingRecordingError`
         naming the key. In ``record`` and ``live`` modes the request is POSTed
         to ``{LLM_BASE_URL}/chat/completions`` with the bearer key, JSON
-        response format and extra headers, at most 1 request per second with
-        retries on 429, 5xx and timeouts; a cached response is reused in every
-        mode so it is never paid for twice. The stored body holds only
+        response format and extra headers, a configured timeout
+        (``LLM_TIMEOUT_SECONDS``, default 300 s), at most 1 request per second
+        with retries on 5xx, timeouts and one short retry on 429; a cached
+        response is reused in every mode so it is never paid for twice. A
+        response whose finish reason is not ``stop`` is never stored or reused
+        and raises :class:`LLMProviderError`; a persistent 429 raises
+        :class:`LLMAllowanceExhaustedError`. The stored body holds only
         ``content``, ``finish_reason``, ``prompt_tokens`` and
         ``completion_tokens``. A missing live setting raises
         :class:`LLMProviderError` naming the variable (never its value); an
