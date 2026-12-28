@@ -34,7 +34,7 @@ from edgarpit.guidance.run import (
     fiscal_year_end_months_from_filings,
     press_releases_from_filings_text,
 )
-from edgarpit.llm.provider import LLMProvider, request_key
+from edgarpit.llm.provider import LLMAllowanceExhaustedError, LLMProvider, request_key
 from edgarpit.rawcache import RawCache
 from edgarpit.schemas import duckdb_ddl
 
@@ -300,11 +300,11 @@ def database(tmp_path: Path) -> Path:
     return build_database(tmp_path / "edgarpit.duckdb")
 
 
-def stored_response(content: str) -> bytes:
+def stored_response(content: str, *, finish_reason: str = "stop") -> bytes:
     return json.dumps(
         {
             "content": content,
-            "finish_reason": "stop",
+            "finish_reason": finish_reason,
             "prompt_tokens": 100,
             "completion_tokens": 50,
         }
@@ -319,6 +319,7 @@ def write_recording(
     content: str,
     *,
     extractor_version: str = PROMPT_VERSION,
+    finish_reason: str = "stop",
 ) -> str:
     cache = RawCache(data_dir)
     key = request_key(
@@ -330,7 +331,7 @@ def write_recording(
         "llm",
         cik,
         key,
-        stored_response(content),
+        stored_response(content, finish_reason=finish_reason),
         url="https://llm.example/v1/chat/completions",
         http_status=200,
     )
@@ -740,6 +741,153 @@ def test_live_mode_provider_error_counts_a_failure_and_keeps_going(
     assert report.requests == 1
     assert report.cached == 0
     assert report.failures == 1
+
+
+def test_live_mode_non_stop_finish_reason_fails_that_document_and_keeps_going(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "cache"
+    base_url = "https://llm.example/v1"
+    monkeypatch.setenv("LLM_BASE_URL", base_url)
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-secret")
+    content = json.dumps({"items": []})
+    truncated = {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "length",
+            }
+        ]
+    }
+    completed = {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ]
+    }
+    with respx.mock(base_url=base_url, assert_all_called=True) as router:
+        route = router.post("/chat/completions").mock(
+            side_effect=[
+                httpx.Response(200, json=truncated),
+                httpx.Response(200, json=completed),
+            ]
+        )
+        report = extract_guidance(
+            database, data, source="llm", mode="live", accessions=[APPLE_Q3_8K, APPLE_Q4_8K]
+        )
+
+    assert report == ExtractRunReport(
+        documents=2, requests=2, cached=0, items=0, dropped=0, failures=1
+    )
+    assert route.call_count == 2
+    assert len(RawCache(data).manifest_rows()) == 1
+
+
+def test_recorded_mode_reports_a_non_stop_cached_response_as_a_failure(
+    database: Path, tmp_path: Path
+) -> None:
+    data = tmp_path / "cache"
+    write_recording(
+        data,
+        APPLE_CIK,
+        APPLE_Q3_8K,
+        APPLE_Q3_TEXT,
+        json.dumps({"items": [revenue_item(APPLE_Q3_EVIDENCE)]}),
+        finish_reason="length",
+    )
+
+    report = extract_guidance(
+        database, data, source="llm", mode="recorded", accessions=[APPLE_Q3_8K]
+    )
+
+    assert report == ExtractRunReport(
+        documents=1, requests=0, cached=1, items=0, dropped=0, failures=1
+    )
+
+
+def test_live_mode_allowance_exhausted_stops_the_run_and_keeps_recordings(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "cache"
+    base_url = "https://llm.example/v1"
+    monkeypatch.setenv("LLM_BASE_URL", base_url)
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-secret")
+    content = json.dumps({"items": [revenue_item(APPLE_Q3_EVIDENCE)]})
+    completed = {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ]
+    }
+    calls = 0
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=completed)
+        return httpx.Response(429, headers={"Retry-After": "0"})
+
+    with respx.mock(base_url=base_url, assert_all_called=True) as router:
+        route = router.post("/chat/completions").mock(side_effect=handle)
+        with pytest.raises(LLMAllowanceExhaustedError) as stopped:
+            extract_guidance(database, data, source="llm", mode="live")
+
+    message = str(stopped.value)
+    assert "LLM allowance exhausted" in message
+    assert "stopped at document 2 of 3" in message
+    assert "1 recorded" in message
+    assert "0 cached" in message
+    assert "1 items" in message
+    assert "1 failures" in message
+    # First document: one request; second: one short 429 retry; third: never sent.
+    assert route.call_count == 3
+    assert len(RawCache(data).manifest_rows()) == 1
+
+
+def test_cli_extract_guidance_live_reports_allowance_exhaustion(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "cache"
+    base_url = "https://llm.example/v1"
+    monkeypatch.setenv("LLM_BASE_URL", base_url)
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-secret")
+    with respx.mock(base_url=base_url, assert_all_called=True) as router:
+        router.post("/chat/completions").mock(
+            return_value=httpx.Response(429, headers={"Retry-After": "0"})
+        )
+        result = RUNNER.invoke(
+            app,
+            [
+                "extract-guidance",
+                "--db",
+                str(database),
+                "--data",
+                str(data),
+                "--source",
+                "llm",
+                "--mode",
+                "live",
+                "--since",
+                "2025-07-30",
+                "--limit",
+                "1",
+            ],
+        )
+
+    assert result.exit_code == 1
+    assert "error: LLM allowance exhausted" in result.stderr
+    assert "stopped at document 1 of 1" in result.stderr
 
 
 # --- validation and CLI ------------------------------------------------------
