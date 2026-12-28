@@ -89,7 +89,7 @@ def test_prompt_template_has_schema_and_worked_examples() -> None:
     template_path = PROMPTS_DIR / f"{PROMPT_VERSION}.md"
     assert template_path.is_file()
     text = template_path.read_text(encoding="utf-8")
-    assert PROMPT_VERSION == "prompt-v2"
+    assert PROMPT_VERSION == "prompt-v4"
     for key in (
         "metric",
         "metric_text",

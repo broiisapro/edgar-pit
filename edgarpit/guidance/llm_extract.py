@@ -29,20 +29,21 @@ from edgarpit.schemas import (
     GuidanceSchema,
 )
 
-PROMPT_VERSION = "prompt-v2"
+PROMPT_VERSION = "prompt-v4"
 
 #: Instruction and JSON-schema template directory; the active version is
 #: ``prompts/<PROMPT_VERSION>.md``.
 PROMPTS_DIR = Path(__file__).with_name("prompts")
 
 #: Maximum number of characters of selected document text sent in the user
-#: message (about 3 000 input tokens together with the system template).
-TEXT_CHAR_BUDGET = 12000
+#: message (about 4 000 input tokens together with the system template).
+TEXT_CHAR_BUDGET = 16000
 
 #: Output-token cap requested from the provider for one document extraction.
-#: An endpoint may spend part of this budget before emitting the JSON body, so
-#: the cap is far above the size of the longest item list.
-MAX_OUTPUT_TOKENS = 16384
+#: An endpoint may spend part of this budget on internal reasoning before
+#: emitting the JSON body, so the cap is far above the size of the longest
+#: item list.
+MAX_OUTPUT_TOKENS = 32768
 
 _GUIDANCE_DTYPES: dict[str, Any] = {
     "cik": pl.String,
@@ -238,7 +239,7 @@ def build_messages(text: str) -> list[Message]:
     Returns the system message (the :data:`PROMPT_VERSION` instructions and JSON output
     schema) followed by one user message carrying the selected text passages,
     guidance-bearing sentences first and the rest after, capped at
-    :data:`TEXT_CHAR_BUDGET` (12 000) characters.
+    :data:`TEXT_CHAR_BUDGET` (16 000) characters.
     """
     return [
         Message(role="system", content=_prompt_template()),

@@ -671,7 +671,7 @@ def test_staging_guidance_rows_name_staged_filings_and_text() -> None:
         assert row["evidence"] in text, row
         assert 1 <= len(row["evidence"]) <= 500, row
         if row["source"] == "llm":
-            assert row["extractor_version"] == "prompt-v2", row
+            assert row["extractor_version"] == "prompt-v4", row
         else:
             assert row["extractor_version"] == "regex-v4", row
         if row["period_type"] == "FY":

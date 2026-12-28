@@ -595,7 +595,7 @@ a CIK outside the universe keeps a null ticker. The storage model adds it to
   (instructions/schema) plus one user message with the cleaned text passages,
   guidance-bearing sentences first (sentences with outlook/guidance/expects/
   anticipates/forecast/range wording and a number) and the rest after, capped
-  at about 12 000 characters (near 3 000 input tokens).
+  at about 16 000 characters (near 4 000 input tokens).
 - **`parse_response(content, text, ctx)`:** accepts strict JSON (or a JSON
   object in a Markdown code fence), validates every item against the A-45 JSON
   schema, normalises amounts, units, periods and metrics through
