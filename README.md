@@ -27,7 +27,7 @@ uv run edgarpit asof --db /tmp/ep/edgarpit.duckdb --ticker RY --field revenue --
 ```
 
 ```json
-[{"cik": "0001000275", "ticker": "RY", "field": "revenue", "asof": "2024-01-15T00:00:00Z", "period": "FY", "value": 56129000000.0, "unit": "CAD", "currency": "CAD", "period_start": "2022-11-01", "period_end": "2023-10-31", "period_type": "FY", "accession": "0001193125-23-285639", "form": "40-F", "acceptance_ts": "2023-11-30T11:45:12Z", "version": 1, "is_restatement": false, "restatement_kind": "none", "ts_imputed": false}]
+[{"cik": "0001000275", "ticker": "RY", "field": "revenue", "asof": "2024-01-15T00:00:00Z", "period": "FY", "value": 56129000000.0, "unit": "CAD", "currency": "CAD", "period_start": "2022-11-01", "period_end": "2023-10-31", "period_type": "FY", "accession": "0001193125-23-285639", "form": "40-F", "acceptance_ts": "2023-11-30T11:45:12Z", "version": 1, "is_restatement": false, "restatement_kind": "none", "ts_imputed": false, "asof_ts": null}]
 ```
 
 The same database answers in USD, and the bundled fixtures include the Bank of Canada series and 8-K text so the Phase 2 paths work offline too:
@@ -44,6 +44,7 @@ period_start: 2022-11-01
 period_end: 2023-10-31
 accession: 0001193125-23-285639
 acceptance_ts: 2023-11-30T11:45:12Z
+asof_ts: 2023-11-30T11:45:12Z
 ```
 
 ![Terminal recording: edgarpit asof for RY revenue one second before and at the restating 40-F's acceptance time](docs/img/asof-demo.gif)
@@ -129,6 +130,106 @@ silently guessed:
 The REST service takes `currency=USD` on `/asof` and `/history`, and every
 `AsOfResponse` carries `asof_ts` (null for a reported read). The explorer has a
 "Reported / USD" switch that greys out a USD value until its own `asof_ts`.
+
+## Forward guidance
+
+Phase 3 adds **forward guidance**: quantified predictions a company makes about
+its own future results, extracted from Item 2.02 press releases (the `EX-99.1`
+exhibits of 8-K filings carrying Item 2.02). Each row in `main.guidance_pit` is
+one extracted guidance item in the A-45 shape: the issuer and filing
+(`cik`, `ticker`, `accession`, `document`), the filing's `acceptance_ts` and
+`ts_imputed` (the only thing that decides when the item is known), the source
+(`llm` or `regex`) and `extractor_version`, `item_no` within the document, the
+canonical `metric` and the document's own `metric_text`, `basis` (`gaap`,
+`non_gaap` or `unspecified`), the fiscal period (`period_type`, `fiscal_year`,
+`fiscal_quarter`), the bounds `low`/`high` in whole units or percent points
+(open ends leave the other bound null), `qualifier` (`range`, `point`,
+`approximately`, `at_least` or `at_most`), `unit`, `currency` (null for
+`percent`) and the verbatim supporting `evidence` (1–500 characters, a
+substring of the cleaned text). Two sources ship over the same cleaned text:
+an LLM extractor (`prompt-v4`, replaying or recording responses from a
+configurable Chat-Completions-compatible endpoint) and a deterministic regex
+baseline (`regex-v4`). Only press releases are in scope; the rows are known at
+their filing's `acceptance_ts`, never at a date printed in the document.
+
+The evaluation labels are a **reference set produced by an LLM annotator (a
+different model from the extractor under evaluation) and not reviewed by a
+person** (decision U-3). Every score is **agreement with those reference
+labels**, never accuracy against human judgement, and agreement between two
+models can share the same blind spots. On the 112-document `test` split the
+`prompt-v4` extractor agrees with the reference labels at F1 **0.851**
+(precision 0.829, recall 0.875; 95 % bootstrap interval 0.798–0.900) and the
+`regex-v4` baseline at F1 **0.410** (precision 0.492, recall 0.351; 0.333–0.484)
+— see [`docs/epic-09-evaluation.md`](docs/epic-09-evaluation.md) for the full
+results, error analysis and reproduction commands. This is a deviation from
+PRD FR-3.2's "hand-labeled" requirement, recorded in that document and the
+v2.0.0 release notes.
+
+Ask what guidance was known for an issuer at a point in time with the CLI:
+
+```bash
+uv run edgarpit guidance --db /tmp/ep/edgarpit.duckdb --ticker SHOP \
+    --asof 2025-08-07T00:00:00Z --metric revenue --json
+```
+
+```json
+[{"cik": "0001594805", "ticker": "SHOP", "accession": "0001594805-25-000011", "document": "exhibit991pressreleaseq420.htm", "acceptance_ts": "2025-02-11T12:01:18Z", "ts_imputed": false, "source": "llm", "extractor_version": "prompt-v4", "item_no": 1, "metric": "revenue", "metric_text": "Revenue", "basis": "gaap", "period_type": "Q", "fiscal_year": 2025, "fiscal_quarter": 1, "low": 25.0, "high": 25.0, "qualifier": "approximately", "unit": "percent", "currency": null, "evidence": "•Revenue to grow at a mid-twenties percentage rate on a year-over-year basis;"}]
+```
+
+The same query is available as `query.guidance(identifier, asof_ts, *,
+metric=None, source="llm", db=None)`, at `GET /guidance?ticker=SHOP&asof=2025-08-07T00:00:00Z`
+(also `cik`, `metric` and `source=regex`), and in the explorer's Guidance
+panel, which appears when the database carries `main.guidance_pit`. Each result
+is the latest item per `(metric, period_type, fiscal_year, fiscal_quarter)` with
+`acceptance_ts <= asof`; `source="regex"` reads the deterministic baseline.
+
+### Running extraction with your own LLM endpoint
+
+The offline fixture build already exercises both sources: the fixture cache
+holds 12 recorded responses for the fixture issuers' press releases, and the
+offline build derives `raw.guidance` (11 LLM rows + 8 regex rows = 19 rows in
+the fixture database). Recorded mode replays cached responses without a key or
+network call:
+
+```bash
+uv run edgarpit extract-guidance --db /tmp/ep/edgarpit.duckdb \
+    --data tests/fixtures/sec --source llm --mode recorded
+```
+
+```text
+documents: 12
+requests: 0
+cached: 12
+items: 11
+dropped: 0
+failures: 0
+```
+
+For new documents, point extraction at any Chat-Completions-compatible endpoint
+through the `LLM_*` settings in `.env` (copy `.env.example`; values are never
+committed or logged). `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` are
+required for live calls; `LLM_EXTRA_HEADERS` (a JSON object) and
+`LLM_TIMEOUT_SECONDS` (default 300) are optional. The model id lives only in
+your `.env`; the repository, request keys and recorded response bodies never
+name a vendor or model:
+
+```bash
+cp .env.example .env    # set LLM_BASE_URL, LLM_MODEL, LLM_API_KEY (optional LLM_EXTRA_HEADERS, LLM_TIMEOUT_SECONDS)
+uv run edgarpit extract-guidance --db ./build/edgarpit.duckdb --data ./data --source llm --mode record
+uv run edgarpit build --data ./data --out ./build
+```
+
+`record` and `live` call the endpoint (at most 1 request per second through
+the repository limiter), store each response under `data/raw/llm/` with token
+counts and finish reason but never the model name, key or headers, and reuse a
+cached response instead of paying for it again. `recorded` (the default) only
+reads that cache; `edgarpit extract-guidance ... --source regex` is a dry run
+of the regex baseline. `edgarpit build` derives `raw.guidance` from the current
+`prompt-v4` recordings and the regex baseline over `main.filings_text`, so the
+database stays a pure function of the raw cache. `edgarpit label` builds or
+checks the reference labels; `edgarpit eval-guidance` replays the final
+evaluation offline from `tests/fixtures/guidance/raw` (the exact commands are
+in [`docs/epic-09-evaluation.md`](docs/epic-09-evaluation.md)).
 
 ## Live data
 
@@ -275,7 +376,7 @@ curl -fsS "localhost:8000/asof?ticker=RY&field=revenue&asof=2024-01-15T00:00:00Z
 [{"cik":"0001000275","ticker":"RY","field":"revenue","value":40464998918.60716,"unit":"USD","currency":"USD","period_start":"2022-11-01","period_end":"2023-10-31","period_type":"FY","accession":"0001193125-23-285639","form":"40-F","acceptance_ts":"2023-11-30T11:45:12Z","version":1,"is_restatement":false,"ts_imputed":false,"restatement_kind":"none","asof_ts":"2023-11-30T11:45:12Z"}]
 ```
 
-`GET /asof`, `GET /history`, `GET /events` and `GET /text` mirror the Python functions, and the OpenAPI schema is at `http://localhost:8000/docs`.
+`GET /asof`, `GET /history`, `GET /events`, `GET /text` and `GET /guidance` mirror the Python functions, and the OpenAPI schema is at `http://localhost:8000/docs`.
 
 ### Explorer
 
@@ -283,7 +384,7 @@ curl -fsS "localhost:8000/asof?ticker=RY&field=revenue&asof=2024-01-15T00:00:00Z
 EDGARPIT_DB=/tmp/ep/edgarpit.duckdb uv run streamlit run explorer/app.py
 ```
 
-Pick an issuer and a field to see every version on a timeline, move the as-of slider and watch later versions grey out, switch between reported and USD values, browse 8-K items with links to the filing index pages, and read the sections of each Item 2.02 filing. A hosted copy of the same app runs at [edgar-pit.streamlit.app](https://edgar-pit.streamlit.app).
+Pick an issuer and a field to see every version on a timeline, move the as-of slider and watch later versions grey out, switch between reported and USD values, browse 8-K items with links to the filing index pages, read the sections of each Item 2.02 filing, and (when the database has `main.guidance_pit`) read the latest forward guidance known at the as-of with its evidence and source switch. A hosted copy of the same app runs at [edgar-pit.streamlit.app](https://edgar-pit.streamlit.app).
 
 ### Parquet release
 
@@ -291,7 +392,8 @@ Pick an issuer and a field to see every version on a timeline, move the as-of sl
 uv run edgarpit export --db /tmp/ep/edgarpit.duckdb --out /tmp/ep/release
 ```
 
-A Phase 2 database exports eight Parquet files plus `manifest.json`:
+A Phase 3 database exports nine Parquet files plus `manifest.json` and the slim
+`explorer.duckdb` database:
 
 | Asset | One row per | Key |
 |---|---|---|
@@ -303,13 +405,19 @@ A Phase 2 database exports eight Parquet files plus `manifest.json`:
 | `filings_text.parquet` | (document, section) of an 8-K | `accession, document, section_order, section` |
 | `fx_daily.parquet` | (series, rate date) | `series, rate_date` |
 | `facts_raw.parquet` | companyfacts entry | `cik, taxonomy, concept, unit, period_start, period_end, accession` |
+| `guidance.parquet` | (filing, document, source, item) | `cik, accession, document, source, item_no` |
+| `explorer.duckdb` | slim hosted-explorer database: the `main` tables only, no raw tables or views | fixed per-table order |
 
 `manifest.json` records each file's row count, **`bytes`** (the Parquet file
-size) and SHA-256, plus the SEC fetch range and build time. The `filings_text`
-entry also records **`text_bytes`**, the uncompressed UTF-8 size of the section
-text, because text rows are the only ones whose size a reader cannot estimate
-from the row count. A 1.0.0 database has no Phase 2 models and exports exactly
-the five Phase 1 files. The Phase 1 release is attached at
+size) and SHA-256, plus the SEC fetch range and build time; its
+`explorer_database` entry records `explorer.duckdb`'s file name, size, SHA-256
+and materialised table list. The `filings_text` entry also records
+**`text_bytes`**, the uncompressed UTF-8 size of the section text, because text
+rows are the only ones whose size a reader cannot estimate from the row count.
+A 1.0.0 database has no Phase 2 or Phase 3 models and exports exactly the five
+Phase 1 files; a Phase 2 database adds the three Phase 2 files; a Phase 3
+database adds `guidance.parquet` (and `explorer.duckdb`, which a Phase 2 export
+already writes). The Phase 1 release is attached at
 [v1.0.0](https://github.com/broiisapro/edgar-pit/releases/tag/v1.0.0). The same
 release carries `edgarpit.duckdb`, the full database: point the explorer at it
 with `EDGARPIT_DB=/path/to/edgarpit.duckdb`, or pass `db="/path/to/edgarpit.duckdb"`
@@ -327,6 +435,7 @@ to `asof`.
 | `ratios_pit` | (issuer, ratio, period, `asof_ts`) | `(cik, ratio, period_start, period_end, asof_ts)` | ROE, leverage, net margin; inputs share currency and unit and were all accepted at or before `asof_ts` |
 | `filings_text` | (8-K document, section) | `(accession, document, section, section_order)` | cleaned text, `sha256`, `char_count`, item section or `unsegmented` |
 | `fx_daily` | (series, rate date) | `(series, rate_date)` | Bank of Canada observation and the instant it is known |
+| `guidance_pit` | extracted guidance item | `(accession, document, source, item_no)` | A-45 fields: metric, basis, fiscal period, bounds, qualifier, unit, currency, verbatim evidence; known at `acceptance_ts` |
 
 Full column contracts, the staging schema and the query semantics are in [`docs/architecture.md`](docs/architecture.md).
 
@@ -337,15 +446,16 @@ Full column contracts, the staging schema and the query semantics are in [`docs/
 - **USD conversion:** only `USD` and `CAD` are in scope; other currencies keep `value_usd` null with `unconverted_reason='currency_out_of_scope'`. `FXUSDCAD` starts on 2017-01-03, so earlier periods are `no_rate`. Nothing is chained from the older noon series. There is no derived Q4: XBRL reports annual and year-to-date periods, and YTD periods are kept as `OTHER` and excluded from `asof`.
 - **Restatements:** `is_restatement` is a change greater than 0.5 % from the first version. `restatement_kind` separates `split_adjustment` (a share-based value re-reported for a near-integer split factor within 0.5 %) from `revision`; the tolerance is a heuristic, so a split with an unusual factor or drifting per-share values is reported as a revision (Apple's FY2019 diluted EPS, 2.46 → 0.61, is a 4.03× change and classifies as a revision).
 - **8-K text** starts with the 2014 `-index-headers.html` pages: an older 8-K has items but no text. Only the primary 8-K document and `EX-99.1` exhibits are stored; other exhibits and the full submission are not.
+- **Guidance evaluation is agreement with a reference set, not accuracy.** The 160 labels in `tests/fixtures/guidance/gold.jsonl` are a reference set produced by an LLM annotator (a different model from the extractor under evaluation) and not reviewed by a person (decision U-3); the deviation from PRD FR-3.2's "hand-labeled" requirement is recorded in [`docs/epic-09-evaluation.md`](docs/epic-09-evaluation.md) and the v2.0.0 release notes. Agreement between two models can share the same blind spots. Guidance extraction covers only Item 2.02 `EX-99.1` press releases; the LLM path needs a configured endpoint for new documents (recorded mode replays cached responses without one), and the regex baseline is a deterministic lower bound. The full-universe live extraction covers the 250-issuer universe's Item 2.02 press releases accepted from 2022-01-01 (2,842 documents); see [`docs/epic-08-guidance-extraction.md`](docs/epic-08-guidance-extraction.md).
 - **Universe:** a company listed only on the TSX files nothing with the SEC and is outside the dataset, however large it is.
 - **8-K items before 2004-08-23** use an older item-numbering scheme; QA counts those events per issuer and their labels are unreliable.
-- **Coverage gaps are reported, not hidden.** In the live build BNS has 10 of the 20 fields (banks tag no gross profit, operating income or inventory), and JPM's `long_term_debt` stops at FY2013 while its `cash` starts at FY2015 because the concepts it uses changed. `edgarpit qa` prints per-issuer coverage (fields × fiscal years), the largest unmapped concepts (4,901 in the live build), 7 unit/currency anomalies, and ratio gaps by reason (1,882 YTD periods excluded by design, 1,089 periods with a missing ratio input, 1 zero denominator). The Phase 2 section adds text coverage per issuer and the count of converted and unconverted USD rows by reason.
+- **Coverage gaps are reported, not hidden.** In the live build BNS has 10 of the 20 fields (banks tag no gross profit, operating income or inventory), and JPM's `long_term_debt` stops at FY2013 while its `cash` starts at FY2015 because the concepts it uses changed. `edgarpit qa` prints per-issuer coverage (fields × fiscal years), the largest unmapped concepts (4,901 in the live build), 7 unit/currency anomalies, and ratio gaps by reason (1,882 YTD periods excluded by design, 1,089 periods with a missing ratio input, 1 zero denominator). The Phase 2 section adds text coverage per issuer and the count of converted and unconverted USD rows by reason; the Phase 3 section reports guidance items by source, metric and year, evidence substrings not found in the cleaned text (0 in the fixture and live builds), `low > high` key violations (0), and unit/metric inconsistencies (5 in the fixture build, 1,598 in the live build, mostly percent growth guidance mapped to a level metric — reported without failing QA).
 
 ## How it is tested
 
 - Classic point-in-time bugs have named tests that fail when the rule breaks: `tests/test_query_asof.py::test_restatement_accepted_after_asof_is_not_returned`, `tests/test_query_asof.py::test_period_end_before_asof_but_filed_after_is_excluded`, `tests/test_query_asof.py::test_property_no_row_after_asof` (Hypothesis, random as-of timestamps), `tests/test_query_usd.py::test_usd_asof_ts_is_never_earlier_than_the_acceptance_time`, `tests/test_ratios.py::test_mixed_currency_ratio_is_rejected`, `tests/test_companyfacts.py::test_ifrs_and_usgaap_map_to_same_canonical_field`, and the dbt test `transform/tests/assert_ratio_inputs_not_from_future.sql`.
 - The end-to-end module drives the installed CLI through `subprocess` over the fixture cache and pins the RY restatement boundary, the `qa` exit codes, the API, the explorer, the 8-K sections and the USD values.
-- CI runs `lint`, `types`, `tests` and `dbt` on every pull request. Tests never touch the network: HTTP is mocked with `respx`, and live checks are marked `network` and excluded. The suite is 890 tests; the two `network` tests are deselected by default.
+- CI runs `lint`, `types`, `tests` and `dbt` on every pull request. Tests never touch the network: HTTP is mocked with `respx`, and live checks are marked `network` and excluded. The two `network` tests are deselected by default; the full offline suite is 1,497 tests (including the guidance evaluation drift guard).
 - Two independent builds of the same fixtures produce byte-identical Parquet files and manifests that are equal after removing `build_timestamp`.
 
 ## Licence and data
