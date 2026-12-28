@@ -42,8 +42,9 @@ TEXT_CHAR_BUDGET = 16000
 #: Output-token cap requested from the provider for one document extraction.
 #: An endpoint may spend part of this budget on internal reasoning before
 #: emitting the JSON body, so the cap is far above the size of the longest
-#: item list.
-MAX_OUTPUT_TOKENS = 32768
+#: item list; very long earnings releases with large guidance tables needed
+#: more than 32,768 tokens without reaching the stop reason.
+MAX_OUTPUT_TOKENS = 65536
 
 _GUIDANCE_DTYPES: dict[str, Any] = {
     "cik": pl.String,
