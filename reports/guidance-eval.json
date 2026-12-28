@@ -1,0 +1,222 @@
+{
+  "split": "test",
+  "seed": 0,
+  "resamples": 1000,
+  "final": true,
+  "run": {
+    "timestamp": "2026-12-28T14:55:39Z",
+    "git_sha": "f43303f67d31ce3cf9f40e31379b63e7ecc98fdd",
+    "prompt_version": "prompt-v4",
+    "regex_version": "regex-v4"
+  },
+  "sources": {
+    "llm": {
+      "source": "llm",
+      "extractor_version": "prompt-v4",
+      "documents": 112,
+      "predicted_items": 387,
+      "gold_items": 367,
+      "matched": 321,
+      "spurious_items": 66,
+      "missed_items": 46,
+      "precision": 0.8294573643410853,
+      "recall": 0.8746594005449592,
+      "f1": 0.8514588859416446,
+      "field_exact": {
+        "metric": 1.0,
+        "metric_text": 0.6697819314641744,
+        "basis": 0.735202492211838,
+        "period_type": 1.0,
+        "fiscal_year": 1.0,
+        "fiscal_quarter": 1.0,
+        "low": 0.9190031152647975,
+        "high": 0.9221183800623053,
+        "qualifier": 0.9813084112149533,
+        "unit": 0.9813084112149533,
+        "currency": 0.9813084112149533,
+        "evidence": 0.5545171339563862
+      },
+      "field_exact_counts": {
+        "metric": {
+          "correct": 321,
+          "total": 321
+        },
+        "metric_text": {
+          "correct": 215,
+          "total": 321
+        },
+        "basis": {
+          "correct": 236,
+          "total": 321
+        },
+        "period_type": {
+          "correct": 321,
+          "total": 321
+        },
+        "fiscal_year": {
+          "correct": 321,
+          "total": 321
+        },
+        "fiscal_quarter": {
+          "correct": 321,
+          "total": 321
+        },
+        "low": {
+          "correct": 295,
+          "total": 321
+        },
+        "high": {
+          "correct": 296,
+          "total": 321
+        },
+        "qualifier": {
+          "correct": 315,
+          "total": 321
+        },
+        "unit": {
+          "correct": 315,
+          "total": 321
+        },
+        "currency": {
+          "correct": 315,
+          "total": 321
+        },
+        "evidence": {
+          "correct": 178,
+          "total": 321
+        }
+      },
+      "guidance_present_correct": 109,
+      "guidance_present_accuracy": 0.9732142857142857,
+      "intervals": {
+        "precision": [
+          0.7636229032926072,
+          0.8957284041921089
+        ],
+        "recall": [
+          0.8140777397115425,
+          0.9337802985596573
+        ],
+        "f1": [
+          0.7984161849066492,
+          0.9002773253404525
+        ],
+        "guidance_present_accuracy": [
+          0.9375,
+          1.0
+        ]
+      },
+      "confusion": {
+        "wrong_basis": 85,
+        "spurious_item": 59,
+        "missed_item": 39,
+        "wrong_period": 7,
+        "wrong_scale": 0
+      }
+    },
+    "regex": {
+      "source": "regex",
+      "extractor_version": "regex-v4",
+      "documents": 112,
+      "predicted_items": 262,
+      "gold_items": 367,
+      "matched": 129,
+      "spurious_items": 133,
+      "missed_items": 238,
+      "precision": 0.49236641221374045,
+      "recall": 0.35149863760217986,
+      "f1": 0.41017488076311603,
+      "field_exact": {
+        "metric": 1.0,
+        "metric_text": 0.5658914728682171,
+        "basis": 0.7906976744186046,
+        "period_type": 1.0,
+        "fiscal_year": 1.0,
+        "fiscal_quarter": 1.0,
+        "low": 0.6434108527131783,
+        "high": 0.6744186046511628,
+        "qualifier": 0.7906976744186046,
+        "unit": 0.937984496124031,
+        "currency": 0.937984496124031,
+        "evidence": 0.4186046511627907
+      },
+      "field_exact_counts": {
+        "metric": {
+          "correct": 129,
+          "total": 129
+        },
+        "metric_text": {
+          "correct": 73,
+          "total": 129
+        },
+        "basis": {
+          "correct": 102,
+          "total": 129
+        },
+        "period_type": {
+          "correct": 129,
+          "total": 129
+        },
+        "fiscal_year": {
+          "correct": 129,
+          "total": 129
+        },
+        "fiscal_quarter": {
+          "correct": 129,
+          "total": 129
+        },
+        "low": {
+          "correct": 83,
+          "total": 129
+        },
+        "high": {
+          "correct": 87,
+          "total": 129
+        },
+        "qualifier": {
+          "correct": 102,
+          "total": 129
+        },
+        "unit": {
+          "correct": 121,
+          "total": 129
+        },
+        "currency": {
+          "correct": 121,
+          "total": 129
+        },
+        "evidence": {
+          "correct": 54,
+          "total": 129
+        }
+      },
+      "guidance_present_correct": 92,
+      "guidance_present_accuracy": 0.8214285714285714,
+      "intervals": {
+        "precision": [
+          0.3893905051696836,
+          0.6047769567597153
+        ],
+        "recall": [
+          0.26912070858816173,
+          0.4402874666416967
+        ],
+        "f1": [
+          0.33279399906339274,
+          0.4838225060887718
+        ],
+        "guidance_present_accuracy": [
+          0.75,
+          0.8928571428571429
+        ]
+      },
+      "confusion": {
+        "missed_item": 212,
+        "spurious_item": 107,
+        "wrong_basis": 27,
+        "wrong_period": 26,
+        "wrong_scale": 4
+      }
+    }
+  }
+}
